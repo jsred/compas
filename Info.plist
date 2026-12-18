@@ -6,8 +6,8 @@
 <key>CFBundleDisplayName</key><string>Compás</string>
 <key>CFBundleIdentifier</key><string>local.julian.compasmusica</string>
 <key>CFBundleIconFile</key><string>Compas.icns</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.1.0</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>CFBundleDevelopmentRegion</key><string>es</string>
 <key>SUFeedURL</key><string>https://github.com/jsred/compas/releases/latest/download/appcast.xml</string>
 <key>SUPublicEDKey</key><string>IBfgOUldWu4Uzr8DHMnqWoELDtA9mOoV8m4lvUA3nvo=</string>
