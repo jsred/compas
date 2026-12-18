@@ -383,6 +383,8 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
     func updateNowPlaying(_ song: Song) {
         nowPlaying?.update(song)
         radioItem?.isHidden = song.radioURI == nil
+        radioItem?.isEnabled = player.logged
+        radioItem?.toolTip = player.logged ? nil : "Conectá Soloist para iniciar la radio de una canción."
     }
     func icon(_ name:String, _ label:String) -> NSImage? {
         let image = NSImage(systemSymbolName:name,accessibilityDescription:label)
@@ -574,10 +576,10 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         }
         switch action {
         case "songRadio":
-            let usingLocal = local
-            guard let uri = (usingLocal ? player.song : desktopSong).radioURI else { return }
-            if usingLocal { player.send("play", ["uri":uri]) }
-            else { desktop("play track \"\(uri)\"") }
+            let song = local ? player.song : desktopSong
+            // AppleScript reproduce el álbum aunque se le pase la radio como contexto.
+            guard player.logged, let station = song.radioURI else { return }
+            player.send("play", ["uri":station])
         case "checkUpdates": appUpdates.check(from: self)
         case "mediaLaunch": toggleMediaLaunch()
         case "search": search.show()
