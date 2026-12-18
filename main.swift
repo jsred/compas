@@ -1,0 +1,462 @@
+import AppKit
+import Security
+
+typealias JSON = [String:Any]
+let fm = FileManager.default
+let root = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Compas")
+let dataDir = root.appendingPathComponent("Player")
+let cache = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/local.julian.compasmusica")
+let binary = root.appendingPathComponent("soloist")
+let keyPath = dataDir.appendingPathComponent("credentials/api_key")
+let desktopID = "com.spotify.client"
+
+enum Vault {
+    static let match: JSON = [kSecClass as String:kSecClassGenericPassword,
+                              kSecAttrService as String:"local.julian.compasmusica",
+                              kSecAttrAccount as String:"Spotify Soloist"]
+    static func read() -> Data? {
+        var query = match
+        query[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess else { return nil }
+        return value as? Data
+    }
+    static func store(_ data: Data) -> Bool {
+        guard let text = String(data:data,encoding:.utf8)?.trimmingCharacters(in:.whitespacesAndNewlines),
+              !text.isEmpty, text.utf8.count < 8192, !text.contains(where: {$0.isWhitespace}) else {return false}
+        let fields = [kSecValueData as String: Data(text.utf8)]
+        let result = SecItemUpdate(match as CFDictionary,fields as CFDictionary)
+        if result == errSecItemNotFound {
+            return SecItemAdd(match.merging(fields){_,b in b} as CFDictionary,nil) == errSecSuccess
+        }
+        return result == errSecSuccess
+    }
+}
+
+struct Song {
+    var name = ""
+    var artist = ""
+    var playing = false
+    var volume = 40
+    var shuffle = false
+    var active = false
+    var playlist: Playlist?
+    mutating func apply(_ obj: JSON) {
+        if obj["context"] != nil || obj["type"] as? String == "playback_state" { playlist = (obj["context"] as? JSON).flatMap(Playlist.init(context:)) }
+        if let status = obj["status"] as? String { playing = status == "playing" }
+        if let number = obj["volume"] as? Int { volume = max(0,min(100,number)) }
+        if let enabled = (obj["options"] as? JSON)?["shuffle"] as? Bool {shuffle = enabled}
+        if let current = obj["is_active"] as? Bool {active = current}
+        if let item = obj["item"] as? JSON {
+            let dec = item["decorations"] as? JSON ?? [:]
+            name = (dec["identity"] as? JSON)?["name"] as? String ?? ""
+            artist = (dec["creators"] as? [JSON] ?? []).compactMap { creator -> String? in
+                let decoration = (creator["entity"] as? JSON)?["decorations"] as? JSON
+                return (decoration?["identity"] as? JSON)?["name"] as? String
+            }.joined(separator:", ")
+        }
+    }
+}
+
+func process(_ url:URL, _ args:[String]) -> Process {
+    let p = Process()
+    p.executableURL = url
+    p.arguments = args
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    p.standardInput = FileHandle.nullDevice
+    return p
+}
+
+final class Player {
+    var child: Process?
+    // Al actualizar la app, conservar la reproducción del motor que sigue vivo.
+    private var attached: pid_t?
+    private func livePID() -> pid_t? {
+        guard let raw = try? String(contentsOf:dataDir.appendingPathComponent("soloist.pid"),encoding:.utf8),
+              let pid = pid_t(raw.trimmingCharacters(in:.whitespacesAndNewlines)), pid > 1 else {return nil}
+        var path = [CChar](repeating:0,count:4096)
+        guard proc_pidpath(pid,&path,4096) > 0, String(cString:path) == binary.path else {return nil}
+        return pid
+    }
+    func attach() -> Bool {
+        guard let pid = livePID(), let address = endpoint(pid) else {return false}
+        attached = pid
+        openSocket(address)
+        return true
+    }
+    private func stopAttached() {
+        if let pid = attached, livePID() == pid {kill(pid,SIGTERM)}
+        attached = nil
+    }
+    private func endpoint(_ pid:pid_t) -> URL? {
+        func field(_ file:String) -> String {
+            (try? String(contentsOf:dataDir.appendingPathComponent(file),encoding:.utf8))?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+        }
+        guard field("soloist.pid") == String(pid), field("ws.addr") == "127.0.0.1",
+              let port = UInt16(field("ws.port")),port > 0 else {return nil}
+        return URL(string:"ws://127.0.0.1:\(port)")
+    }
+    var ws: URLSessionWebSocketTask?
+    var song = Song()
+    var logged = false
+    var message = ""
+    var changed: () -> Void = {}
+    var closing = false
+    var onStop: (() -> Void)?
+    func start(_ key:Data) {
+        if attached != nil {
+            unplug()
+            stopAttached()
+            waitForExit(key,0)
+            return
+        }
+        if let child, child.isRunning {
+            onStop = { [weak self] in self?.start(key) }
+            child.terminate()
+            return
+        }
+        do {
+            try fm.createDirectory(at:dataDir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            try fm.createDirectory(at:cache,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            let setup = process(binary, ["setup-api-key","-D",dataDir.path])
+            let pipe = Pipe()
+            setup.standardInput = pipe
+            try setup.run()
+            try pipe.fileHandleForWriting.write(contentsOf:key + Data([10]))
+            try pipe.fileHandleForWriting.close()
+            setup.waitUntilExit()
+            guard setup.terminationStatus == 0 else {
+                message = "Revisá la clave de Soloist o actualizalo"
+                changed()
+                return
+            }
+            let p = process(binary,["-n","Compás Mac","-D",dataDir.path,"-C",cache.path,"-z","250","-w","127.0.0.1:0"])
+            p.terminationHandler = { [weak self] proc in
+                DispatchQueue.main.async {
+                    guard let self, proc === self.child else {return}
+                    self.child = nil
+                    self.unplug()
+                    try? fm.removeItem(at:keyPath)
+                    self.message = proc.terminationStatus == 10 ? "Actualizá Soloist para seguir escuchando" : "Soloist está detenido"
+                    let next = self.onStop
+                    self.onStop = nil
+                    self.changed()
+                    if !self.closing { next?() }
+                }
+            }
+            try p.run()
+            child = p
+            message = "Conectando con Soloist…"
+            changed()
+            connect(p,0)
+        } catch {
+            try? fm.removeItem(at:keyPath)
+            message = "No se pudo iniciar Soloist"
+            changed()
+        }
+    }
+    private func waitForExit(_ key:Data, _ attempt:Int) {
+        if closing { return }
+        if livePID() == nil { start(key); return }
+        if attempt > 50 {message = "Soloist sigue activo"; _ = attach(); changed(); return}
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.1) { self.waitForExit(key,attempt+1) }
+    }
+    func unplug() {
+        let current = ws
+        ws = nil
+        current?.cancel(with:.goingAway,reason:nil)
+        logged = false
+        song = Song()
+    }
+    func stop() {
+        closing = true
+        stopAttached()
+        unplug()
+        if let child, child.isRunning { child.terminate() }
+        try? fm.removeItem(at:keyPath)
+    }
+    func connect(_ p:Process, _ attempt:Int) {
+        guard !closing, p === child, p.isRunning else { return }
+        guard let address = endpoint(p.processIdentifier) else {
+            if attempt > 60 { p.terminate(); return }
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.2) { [weak self] in self?.connect(p,attempt+1) }
+            return
+        }
+        // Soloist ya leyó la clave. La copia permanente queda en el Llavero.
+        try? fm.removeItem(at:keyPath)
+        openSocket(address)
+    }
+    private func openSocket(_ address:URL) {
+        let socket = URLSession.shared.webSocketTask(with:address)
+        ws = socket
+        socket.resume()
+        receive(socket)
+    }
+    func receive(_ socket:URLSessionWebSocketTask) {
+        socket.receive { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, socket === self.ws else {return}
+                switch result {
+                case .success(let frame):
+                    if case .string(let text) = frame,
+                       let obj = try? JSONSerialization.jsonObject(with:Data(text.utf8)) as? JSON {
+                        self.event(obj)
+                    }
+                    self.receive(socket)
+                case .failure:
+                    self.unplug()
+                    self.message = "Reconectando…"
+                    self.changed()
+                    if self.attached != nil {
+                        DispatchQueue.main.asyncAfter(deadline:.now()+2) {
+                            guard !self.closing, self.attached != nil else {return}
+                            if !self.attach() {
+                                self.attached = nil
+                                self.message = "Soloist está detenido. Reinicialo desde Opciones."
+                                self.changed()
+                            }
+                        }
+                    } else if let proc = self.child {
+                        DispatchQueue.main.asyncAfter(deadline:.now()+3) { self.connect(proc,0) }
+                    }
+                }
+            }
+        }
+    }
+    func event(_ obj:JSON) {
+        switch obj["type"] as? String {
+        case "auth_state":
+            logged = obj["logged_in"] as? Bool == true
+            message = logged ? "" : "En Spotify, elegí «Compás Mac» en Dispositivos"
+            if logged { song.apply(obj); send("get_state") } else {song = Song()}
+        case "playback_state":
+            song.apply(obj)
+            message = ""
+        case "context_changed","playback_changed","volume_changed","track_changed","options_changed","active_changed":
+            if logged {send("get_state")}
+            return
+        case "error": message = "Spotify no pudo ejecutar la acción"
+        default: return
+        }
+        changed()
+    }
+    func send(_ command:String, _ fields:JSON = [:]) {
+        var request = fields
+        request["type"] = "command"
+        request["command"] = command
+        guard let data = try? JSONSerialization.data(withJSONObject:request) else {return}
+        ws?.send(.string(String(decoding:data,as:UTF8.self))) { [weak self] error in
+            if error != nil {
+                DispatchQueue.main.async {self?.message = "No se pudo enviar el comando"; self?.changed()}
+            }
+        }
+    }
+}
+
+final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    let player = Player()
+    var library = PlaylistStore()
+    let menu = NSMenu()
+    var bar: NSStatusItem!
+    var desktopSong = Song()
+    var updating = false
+    var hasKey = false
+    var desktopRunning:Bool { !NSRunningApplication.runningApplications(withBundleIdentifier:desktopID).isEmpty }
+    var local:Bool { player.logged && (player.song.active || !desktopRunning) }
+    func applicationDidFinishLaunching(_ note:Notification) {
+        library = PlaylistStore(file:root.appendingPathComponent("playlists.json"))
+        bar = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
+        bar.button?.image = icon("music.note","Compás")
+        bar.button?.setAccessibilityLabel("Compás")
+        bar.menu = menu
+        menu.delegate = self
+        menu.autoenablesItems = false
+        player.changed = { [weak self] in self?.refresh() }
+        DistributedNotificationCenter.default().addObserver(self, selector:#selector(music(_:)),name:Notification.Name("com.spotify.client.PlaybackStateChanged"),object:nil)
+        if player.attach() {
+            hasKey = true
+        } else if let key = Vault.read() {
+            hasKey = true
+            player.start(key)
+        }
+        refresh()
+    }
+    func applicationWillTerminate(_ note:Notification) {
+        player.stop()
+    }
+    @objc func music(_ note:Notification) {
+        let info = note.userInfo ?? [:]
+        desktopSong.name = info["Name"] as? String ?? ""
+        desktopSong.artist = info["Artist"] as? String ?? ""
+        desktopSong.playing = info["Player State"] as? String == "Playing"
+        refresh()
+    }
+    func refresh() {
+        if player.logged, player.song.active, let list = player.song.playlist {library.observe(list)}
+        let song = local ? player.song : desktopSong
+        bar.button?.toolTip = song.name.isEmpty ? "Compás · Spotify" : [song.name,song.artist].filter{!$0.isEmpty}.joined(separator:" — ")
+    }
+    func icon(_ name:String, _ label:String) -> NSImage? {
+        let image = NSImage(systemSymbolName:name,accessibilityDescription:label)
+        image?.isTemplate = true
+        return image
+    }
+    @discardableResult
+    func add(_ name:String, _ symbol:String = "", _ action:String = "", to parent:NSMenu? = nil) -> NSMenuItem {
+        let item = NSMenuItem(title:name,action:action.isEmpty ? nil : #selector(handle(_:)),keyEquivalent:"")
+        item.target = self
+        item.representedObject = action
+        item.isEnabled = !action.isEmpty
+        if !symbol.isEmpty { item.image = icon(symbol,name) }
+        (parent ?? menu).addItem(item)
+        return item
+    }
+    func menuNeedsUpdate(_ source:NSMenu) {
+        guard source === menu else {return}
+        menu.removeAllItems()
+        let usingLocal = local
+        let running = desktopRunning
+        let song = usingLocal ? player.song : desktopSong
+        func short(_ s:String) -> String { s.count > 44 ? String(s.prefix(43)) + "…" : s }
+        let name = (usingLocal || running) && !song.name.isEmpty ? short(song.name) : (usingLocal ? "Compás Mac" : "Compás")
+        let heading = add(name)
+        heading.attributedTitle = NSAttributedString(string:name,attributes:[.font:NSFont.boldSystemFont(ofSize:14),.foregroundColor:NSColor.labelColor])
+        if !song.artist.isEmpty && (usingLocal || running) {add(short(song.artist))}
+        if !player.message.isEmpty { add(player.message) }
+        if player.logged && !player.song.active {
+            add("Escuchar en esta Mac","hifispeaker","activate")
+        }
+        playlistMenu()
+        if usingLocal || running {
+            if !usingLocal {add("Controlando Spotify de escritorio")}
+            menu.addItem(.separator())
+            if usingLocal {
+                add(song.playing ? "Pausar" : "Reproducir",song.playing ? "pause.fill":"play.fill",song.playing ? "pause":"play")
+            } else {
+                add("Reproducir o pausar","playpause.fill","desktopToggle")
+            }
+            add("Anterior","backward.fill",usingLocal ? "skip_prev":"desktopPrev")
+            add("Siguiente","forward.fill",usingLocal ? "skip_next":"desktopNext")
+            menu.addItem(.separator())
+            let volume = NSMenu()
+            volume.autoenablesItems = false
+            let label = usingLocal ? "Volumen · \(song.volume) %" : "Volumen"
+            let parent = add(label,"speaker.wave.2.fill")
+            parent.isEnabled = true
+            parent.submenu = volume
+            for level in stride(from:100,through:0,by:-10) {
+                let item = add(level == 0 ? "Silenciar" : "\(level) %","","\(usingLocal ? "vol" : "deskvol")-\(level)",to:volume)
+                if usingLocal && song.volume == level {item.state = .on}
+            }
+            if usingLocal {
+                add(song.shuffle ? "Desactivar aleatorio":"Activar aleatorio","shuffle","shuffle")
+            }
+        } else if !hasKey {
+            add("Abrir Spotify","arrow.up.right.square","open")
+        }
+        menu.addItem(.separator())
+        if !hasKey { add("Conectar Soloist…","key","key") }
+        let options = NSMenu()
+        options.autoenablesItems = false
+        let parent = add("Opciones","gearshape")
+        parent.isEnabled = true
+        parent.submenu = options
+        if hasKey { add("Cambiar clave…","key","key",to:options) }
+        add("Obtener clave de Soloist…","arrow.up.right","dashboard",to:options)
+        if hasKey {add("Reiniciar Soloist","arrow.clockwise","restart",to:options)}
+        add(updating ? "Actualizando…" : "Actualizar Soloist","arrow.down.circle",updating ? "" : "update",to:options)
+        add("Salir de Compás","power","quit").keyEquivalent = "q"
+    }
+    func alert(_ title:String,_ text:String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        NSApp.activate(ignoringOtherApps:true)
+        a.runModal()
+    }
+    func setup() {
+        let a = NSAlert()
+        a.messageText = "Conectar Spotify Soloist"
+        a.informativeText = "Ingresá tu clave personal de Soloist. Se guardará en el Llavero de esta Mac."
+        let field = NSSecureTextField(frame:NSRect(x:0,y:0,width:310,height:24))
+        field.placeholderString = "Clave de Soloist"
+        a.accessoryView = field
+        a.window.initialFirstResponder = field
+        a.addButton(withTitle:"Conectar")
+        a.addButton(withTitle:"Cancelar")
+        NSApp.activate(ignoringOtherApps:true)
+        guard a.runModal() == .alertFirstButtonReturn else {return}
+        let key = Data(field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines).utf8)
+        guard Vault.store(key) else {alert("No se guardó la clave","Revisá la clave y el acceso al Llavero.");return}
+        hasKey = true
+        player.start(key)
+    }
+    func desktop(_ action:String) {
+        guard desktopRunning else {return}
+        let script = NSAppleScript(source:"tell application id \"com.spotify.client\" to \(action)")
+        var error:NSDictionary?
+        script?.executeAndReturnError(&error)
+        if error != nil {alert("No se pudo controlar Spotify","Revisá el permiso de Compás en Configuración del Sistema → Privacidad y seguridad → Automatización.")}
+    }
+    func update() {
+        guard !updating, let path = Bundle.main.url(forResource:"motor",withExtension:"sh") else {return}
+        updating = true
+        let p = process(URL(fileURLWithPath:"/bin/zsh"),[path.path])
+        p.terminationHandler = { proc in
+            DispatchQueue.main.async {
+                self.updating = false
+                if proc.terminationStatus == 0 {
+                    if let key = Vault.read() {self.player.start(key)}
+                } else {
+                    self.alert("No se pudo actualizar Soloist","Verificá tu conexión y volvé a intentar.")
+                }
+            }
+        }
+        do {try p.run()} catch {updating = false; alert("No se pudo actualizar Soloist",error.localizedDescription)}
+    }
+    @objc func handle(_ item:NSMenuItem) {
+        guard let action = item.representedObject as? String else {return}
+        if action.hasPrefix("playlist:"), let list = library.all.first(where:{$0.id == String(action.dropFirst("playlist:".count))}) {
+            playPlaylist(list)
+            return
+        }
+        if action.hasPrefix("removePlaylist:") {
+            library.remove(String(action.dropFirst("removePlaylist:".count)))
+            return
+        }
+        switch action {
+        case "addPlaylist": addByLink()
+        case "saveCurrent": if let list = player.song.playlist {library.save(list)}
+        case "quit": NSApp.terminate(nil)
+        case "key": setup()
+        case "dashboard": NSWorkspace.shared.open(URL(string:"https://developer.spotify.com/dashboard/soloist")!)
+        case "open":
+            if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier:desktopID) {
+                NSWorkspace.shared.openApplication(at:app,configuration:.init())
+            }
+        case "restart": if let key = Vault.read() {player.start(key)} else {setup()}
+        case "update": update()
+        case "desktopToggle": desktop("playpause")
+        case "desktopNext": desktop("next track")
+        case "desktopPrev": desktop("previous track")
+        case "shuffle": player.send("set_shuffle",["enabled":!player.song.shuffle])
+        case "activate","play","pause","skip_next","skip_prev": player.send(action)
+        default:
+            guard let level = Int(action.split(separator:"-").last ?? ""), (0...100).contains(level) else {return}
+            if action.hasPrefix("deskvol-") {desktop("set sound volume to \(level)")}
+            if action.hasPrefix("vol-") {player.send("set_volume",["volume":level])}
+        }
+    }
+}
+
+umask(0o077)
+if CommandLine.arguments.contains("--import-key") {
+    let key = FileHandle.standardInput.readDataToEndOfFile()
+    exit(Vault.store(key) && Vault.read() != nil ? 0 : 1)
+}
+let app = NSApplication.shared
+let delegate = MenuApp()
+app.setActivationPolicy(.accessory)
+app.delegate = delegate
+app.run()

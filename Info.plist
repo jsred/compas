@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Compas</string>
+<key>CFBundleName</key><string>Compás</string>
+<key>CFBundleDisplayName</key><string>Compás</string>
+<key>CFBundleIdentifier</key><string>local.julian.compasmusica</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSUIElement</key><true/>
+<key>NSAppleEventsUsageDescription</key><string>Compás necesita controlar Spotify cuando usás los botones de la barra de menú con la app de escritorio.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Para escuchar en esta Mac desde Spotify Connect.</string>
+</dict></plist>
