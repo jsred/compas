@@ -9,14 +9,14 @@ final class CoverView: NSImageView {
         cache.totalCostLimit = 6 * 1024 * 1024
         return cache
     }()
-    private static let session: URLSession = {
+    static var session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpMaximumConnectionsPerHost = 4
         config.timeoutIntervalForRequest = 10
         config.urlCache = nil
         return URLSession(configuration: config)
     }()
-    private var task: URLSessionDataTask?
+    private(set) var task: URLSessionDataTask?
     private(set) var source: URL?
     deinit { task?.cancel() }
 
@@ -96,7 +96,7 @@ final class NowPlayingView: NSView {
             addSubview(field)
         }
     }
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { return nil }
 
     func update(_ song: Song) {
         title.stringValue = song.name.isEmpty ? "Compás" : song.name

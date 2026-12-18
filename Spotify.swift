@@ -58,6 +58,8 @@ private extension Data {
 @MainActor
 final class Spotify: NSObject, ASWebAuthenticationPresentationContextProviding {
     static let redirect = "compas-jsred://callback"
+    var makeLogin = ASWebAuthenticationSession.init(url:callbackURLScheme:completionHandler:)
+    var startLogin = ASWebAuthenticationSession.start
     private var session: ASWebAuthenticationSession?
     private weak var anchor: NSWindow?
     private var access = ""
@@ -65,7 +67,7 @@ final class Spotify: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var refreshTask: Task<String, Error>?
     private let http: URLSession
     private let account = "Spotify Web API"
-    private var client: String { UserDefaults.standard.string(forKey: "spotifyClientID") ?? "" }
+    private var client: String { MediaLaunch.defaults.string(forKey: "spotifyClientID") ?? "" }
     var connected: Bool { !client.isEmpty }
     var clientID: String { client }
     init(http: URLSession = URLSession(configuration: .ephemeral)) {
@@ -104,25 +106,25 @@ final class Spotify: NSObject, ASWebAuthenticationPresentationContextProviding {
         ]
         anchor = window
         let code: String = try await withCheckedThrowingContinuation { continuation in
-            let login = ASWebAuthenticationSession(url: auth.url!, callbackURLScheme: "compas-jsred") { url, _ in
+            let login = makeLogin(auth.url!, "compas-jsred") { url, _ in
                 do { continuation.resume(returning: try Self.callback(url, state: state)) }
                 catch { continuation.resume(throwing: error) }
             }
             session = login
             login.presentationContextProvider = self
-            if !login.start() { continuation.resume(throwing: SpotifyError("No se pudo abrir Spotify.")) }
+            if !startLogin(login)() { continuation.resume(throwing: SpotifyError("No se pudo abrir Spotify.")) }
         }
         session = nil
         _ = try await token(["grant_type": "authorization_code", "client_id": clientID,
                              "code": code, "redirect_uri": Self.redirect, "code_verifier": verifier])
-        UserDefaults.standard.set(clientID, forKey: "spotifyClientID")
+        MediaLaunch.defaults.set(clientID, forKey: "spotifyClientID")
     }
     func disconnect() {
         refreshTask?.cancel()
         refreshTask = nil
         access = ""
         expires = .distantPast
-        UserDefaults.standard.removeObject(forKey: "spotifyClientID")
+        MediaLaunch.defaults.removeObject(forKey: "spotifyClientID")
         Vault.remove(account: account)
     }
     private func token(_ fields: [String: String]) async throws -> String {

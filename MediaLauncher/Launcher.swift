@@ -5,14 +5,17 @@ import MediaPlayer
 // El auxiliar se anuncia una sola vez, cuando la salida queda libre. A partir de
 // ahí macOS elige el reproductor y vuelve a esta sesión si el otro se cierra.
 final class Launcher: NSObject, NSApplicationDelegate {
+    var getProperty = AudioObjectGetPropertyData
+    var applications = NSRunningApplication.runningApplications(withBundleIdentifier:)
+    var bundleURL = Bundle.main.bundleURL
     private let system = AudioObjectID(kAudioObjectSystemObject)
     private var output = AudioObjectID(kAudioObjectUnknown)
     private var pending: DispatchWorkItem?
     private var waitingForPlayer = false
     private var ready = false
     private var lastRequest = Date.distantPast
-    private lazy var deviceChanged: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.watchOutput() }
-    private lazy var audioChanged: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.schedule() }
+    lazy var deviceChanged: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.watchOutput() }
+    lazy var audioChanged: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.schedule() }
 
     private func address(_ key: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: key, mScope: kAudioObjectPropertyScopeGlobal,
@@ -22,7 +25,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
         var property = address(key)
         var size = UInt32(MemoryLayout<UInt32>.size)
         var value: UInt32 = 0
-        guard AudioObjectGetPropertyData(id, &property, 0, nil, &size, &value) == noErr else { return nil }
+        guard getProperty(id, &property, 0, nil, &size, &value) == noErr else { return nil }
         return value
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -47,7 +50,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
         schedule()
     }
     private var compasRunning: Bool {
-        !NSRunningApplication.runningApplications(withBundleIdentifier: MediaLaunch.appID).isEmpty
+        !applications(MediaLaunch.appID).isEmpty
     }
     private func schedule() {
         guard !ready else { return }
@@ -67,11 +70,11 @@ final class Launcher: NSObject, NSApplicationDelegate {
     private var isQuiet: Bool {
         output != kAudioObjectUnknown && read(output, kAudioDevicePropertyDeviceIsRunningSomewhere) == 0
     }
-    @objc private func closed(_ notification: Notification) {
+    @objc func closed(_ notification: Notification) {
         let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
         if app?.bundleIdentifier == MediaLaunch.appID { schedule() }
     }
-    @objc private func playerChanged(_ notification: Notification) {
+    @objc func playerChanged(_ notification: Notification) {
         guard !ready else { return }
         let idle = notification.object as? String == "idle"
         if waitingForPlayer {
@@ -93,10 +96,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
         for command in [commands.playCommand, commands.togglePlayPauseCommand, commands.previousTrackCommand,
                         commands.nextTrackCommand, commands.pauseCommand] {
             command.isEnabled = true
-            command.addTarget { [weak self] _ in
-                DispatchQueue.main.async { self?.openMenu() }
-                return .success
-            }
+            command.addTarget(handler: handleCommand)
         }
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = [MPMediaItemPropertyTitle: "Abrir Compás", MPNowPlayingInfoPropertyPlaybackRate: 0.0]
@@ -105,7 +105,12 @@ final class Launcher: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { center.playbackState = .paused }
     }
 
-    private func openMenu() {
+    lazy var handleCommand: (MPRemoteCommandEvent?) -> MPRemoteCommandHandlerStatus = { [weak self] _ in
+        DispatchQueue.main.async { self?.openMenu() }
+        return .success
+    }
+
+    func openMenu() {
         guard Date().timeIntervalSince(lastRequest) > 0.5 else { return }
         lastRequest = Date()
         if compasRunning {
@@ -114,16 +119,23 @@ final class Launcher: NSObject, NSApplicationDelegate {
             return
         }
         // Contents/Library/LoginItems/CompasMediaLauncher.app
-        let parent = (0..<4).reduce(Bundle.main.bundleURL) { url, _ in url.deletingLastPathComponent() }
+        let parent = (0..<4).reduce(bundleURL) { url, _ in url.deletingLastPathComponent() }
         guard Bundle(url: parent)?.bundleIdentifier == MediaLaunch.appID else { return }
         let config = NSWorkspace.OpenConfiguration()
         config.arguments = ["--show-media-menu"]
-        NSWorkspace.shared.openApplication(at: parent, configuration: config)
+        MediaLaunch.workspace.openApplication(at: parent, configuration: config, completionHandler: nil)
     }
 }
 
-let app = NSApplication.shared
-let launcher = Launcher()
-app.setActivationPolicy(.accessory)
-app.delegate = launcher
-app.run()
+#if !TESTING
+@main
+#endif
+enum LauncherEntry {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        let launcher = Launcher()
+        app.setActivationPolicy(.accessory)
+        app.delegate = launcher
+        withExtendedLifetime(launcher) { MediaLaunch.application.run() }
+    }
+}

@@ -1,21 +1,29 @@
 import AppKit
 import Sparkle
 
-// Se crea al pulsar el botón. Abrir la app o desplegar el menú no consulta GitHub.
+protocol UpdatePresenter {
+    func startUpdater()
+    func checkForUpdates(_ sender: Any?)
+}
+extension SPUStandardUpdaterController: UpdatePresenter {}
+
 final class AppUpdates: NSObject, SPUUpdaterDelegate {
     static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "local"
     }
 
+    var session = URLSession.shared
+    var feed = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String
     private(set) var available: String?
     private(set) var checking = false
     private(set) var relaunching = false
-    private lazy var controller = SPUStandardUpdaterController(
-        startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+    // Se crea al pulsar el botón. Abrir la app o desplegar el menú no consulta GitHub.
+    lazy var controller: UpdatePresenter = SPUStandardUpdaterController(
+        startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
 
     func check(from app: MenuApp) {
         guard !checking, !app.updating else { return }
-        guard let path = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
+        guard let path = feed,
               let url = URL(string: path) else {
             app.alert("No se pudo buscar una actualización", "Falta la dirección de las versiones de Compás.")
             return
@@ -24,7 +32,7 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
         checking = true
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.httpMethod = "HEAD"
-        URLSession.shared.dataTask(with: request) { [weak self, weak app] _, response, error in
+        session.dataTask(with: request) { [weak self, weak app] _, response, error in
             DispatchQueue.main.async {
                 guard let self, let app else { return }
                 self.checking = false
@@ -35,7 +43,8 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
                 } else if let error {
                     app.alert("No se pudo consultar GitHub", error.localizedDescription)
                 } else {
-                    NSApp.activate(ignoringOtherApps: true)
+                    MediaLaunch.application.activate(ignoringOtherApps: true)
+                    self.controller.startUpdater()
                     self.controller.checkForUpdates(nil)
                 }
             }
@@ -56,7 +65,7 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
         if MediaLaunch.service.status == .enabled {
             do {
                 try MediaLaunch.service.unregister()
-                UserDefaults.standard.set(true, forKey: "restoreMediaLauncher")
+                MediaLaunch.defaults.set(true, forKey: "restoreMediaLauncher")
             } catch {
                 NSLog("Compás no pudo desregistrar el auxiliar: %@", error.localizedDescription)
             }

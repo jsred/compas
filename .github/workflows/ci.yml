@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Build and test on macOS
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and verify the app and login helper
+        run: ./build.sh
+      - name: Test and require 100% line coverage
+        run: ./test.sh
+      - name: Show coverage
+        if: always() && hashFiles('build/coverage/report.txt') != ''
+        run: |
+          {
+            echo '## Swift coverage'
+            echo '~~~'
+            cat build/coverage/report.txt
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: coverage
+          path: |
+            build/coverage/html/
+            build/coverage/report.txt
+            build/coverage/summary.json
+          if-no-files-found: ignore

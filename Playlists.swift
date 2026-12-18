@@ -124,7 +124,7 @@ extension MenuApp {
         func group(_ title: String, _ entries: [Playlist], in parent:NSMenu) {
             guard !entries.isEmpty else {return}
             if parent.items.count > 0 {parent.addItem(.separator())}
-            if #available(macOS 14, *) { parent.addItem(.sectionHeader(title:title)) } else { add(title,to:parent) }
+            if #available(macOS 14, *), useSectionHeaders { parent.addItem(.sectionHeader(title:title)) } else { add(title,to:parent) }
             for entry in entries {
                 let row = add(entry.title,"","playlist:"+entry.id,to:parent)
                 row.toolTip = entry.name
@@ -173,8 +173,8 @@ extension MenuApp {
         sheet.window.initialFirstResponder = link
         sheet.addButton(withTitle:"Guardar")
         sheet.addButton(withTitle:"Cancelar")
-        NSApp.activate(ignoringOtherApps:true)
-        while sheet.runModal() == .alertFirstButtonReturn {
+        MediaLaunch.application.activate(ignoringOtherApps: true)
+        while modal(sheet)() == .alertFirstButtonReturn {
             guard var entry = Playlist(link:link.stringValue, name:name.stringValue) else {
                 sheet.informativeText = "Usá un enlace de playlist de open.spotify.com o una URI spotify:playlist:. No se admiten canciones ni álbumes."
                 continue

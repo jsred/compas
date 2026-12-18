@@ -2,7 +2,7 @@ import Foundation
 import MediaPlayer
 
 // Soloist produce el audio en otro proceso. Compás publica la sesión que controla.
-final class MediaControls {
+@MainActor final class MediaControls {
     enum Action {
         case play, pause, toggle, previous, next
     }
@@ -44,12 +44,17 @@ final class MediaControls {
 
     private func register(_ command: MPRemoteCommand, _ action: Action) {
         command.isEnabled = true
-        let target = command.addTarget { [weak self] _ in
+        targets.append((command, command.addTarget(handler: handler(for: action))))
+    }
+
+    func handler(for action: Action) -> (MPRemoteCommandEvent?) -> MPRemoteCommandHandlerStatus {
+        { [weak self] _ in
             // Los eventos del WebSocket y el estado de Player se procesan en la cola principal.
-            if Thread.isMainThread { return self?.handle(action) ?? .noActionableNowPlayingItem }
+            if Thread.isMainThread {
+                return MainActor.assumeIsolated { self?.handle(action) ?? .noActionableNowPlayingItem }
+            }
             return DispatchQueue.main.sync { self?.handle(action) ?? .noActionableNowPlayingItem }
         }
-        targets.append((command, target))
     }
 
     func handle(_ action: Action) -> MPRemoteCommandHandlerStatus {

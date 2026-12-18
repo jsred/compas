@@ -1,34 +1,61 @@
 import AppKit
 import ServiceManagement
 
+protocol ApplicationActions {
+    func run()
+    func activate(ignoringOtherApps flag: Bool)
+    func terminate(_ sender: Any?)
+}
+extension NSApplication: ApplicationActions {}
+
+protocol WorkspaceActions {
+    func open(_ url: URL) -> Bool
+    func urlForApplication(withBundleIdentifier identifier: String) -> URL?
+    func openApplication(at url: URL, configuration: NSWorkspace.OpenConfiguration,
+                         completionHandler: (@Sendable (NSRunningApplication?, Error?) -> Void)?)
+}
+extension NSWorkspace: WorkspaceActions {}
+
+protocol LoginService {
+    static func openSystemSettingsLoginItems()
+    var status: SMAppService.Status { get }
+    func register() throws
+    func unregister() throws
+}
+extension SMAppService: LoginService {}
+
 enum MediaLaunch {
-    static let appID = "local.julian.compasmusica"
+    static var application: ApplicationActions = NSApplication.shared
+    static var workspace: WorkspaceActions = NSWorkspace.shared
+    static var defaults = UserDefaults.standard
+    static let notifications = DistributedNotificationCenter.default()
+    static var appID = "local.julian.compasmusica"
     static let helperID = appID + ".media-launcher"
     static let query = Notification.Name(helperID + ".query")
     static let state = Notification.Name(helperID + ".state")
-    static let service = SMAppService.loginItem(identifier: helperID)
+    static var service: LoginService = SMAppService.loginItem(identifier: helperID)
     static let showMenu = Notification.Name(helperID + ".showMenu")
 }
 
 #if !MEDIA_LAUNCHER
 extension MenuApp {
     func setupMediaLaunch() {
-        let center = DistributedNotificationCenter.default()
+        let center = MediaLaunch.notifications
         center.addObserver(self, selector: #selector(publishMediaState), name: MediaLaunch.query, object: nil)
         center.addObserver(self, selector: #selector(showMediaMenu), name: MediaLaunch.showMenu, object: nil)
-        if CommandLine.arguments.contains("--show-media-menu") {
+        if arguments.contains("--show-media-menu") {
             DispatchQueue.main.async { self.showMediaMenu() }
         }
     }
 
     @objc func showMediaMenu() {
         guard !menuIsOpen else { return }
-        NSApp.activate(ignoringOtherApps: true)
-        bar.button?.performClick(nil)
+        MediaLaunch.application.activate(ignoringOtherApps: true)
+        if let button = bar.button { click(button)(nil) }
     }
 
     @objc func publishMediaState() {
-        DistributedNotificationCenter.default().postNotificationName(
+        MediaLaunch.notifications.postNotificationName(
             MediaLaunch.state, object: mediaControls.registered ? "active" : "idle",
             userInfo: nil, deliverImmediately: true)
     }
@@ -37,10 +64,10 @@ extension MenuApp {
         do {
             switch MediaLaunch.service.status {
             case .enabled: try MediaLaunch.service.unregister()
-            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
+            case .requiresApproval: type(of: MediaLaunch.service).openSystemSettingsLoginItems()
             default:
                 try MediaLaunch.service.register()
-                if MediaLaunch.service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+                if MediaLaunch.service.status == .requiresApproval { type(of: MediaLaunch.service).openSystemSettingsLoginItems() }
             }
         } catch {
             alert("No se pudo cambiar el inicio con teclas multimedia", error.localizedDescription)

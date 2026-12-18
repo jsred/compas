@@ -1,151 +1,18 @@
 #!/bin/zsh
-set -eu
+set -euo pipefail
 cd "${0:A:h}"
-tmp="$(mktemp -d)"
-trap '/bin/rm -rf "$tmp"' EXIT
-sed -e '/^umask(/,$d' -e '/^    func send(_ command:String/i\
-    var capturedCommand: JSON = [:]
-' -e 's/        ws?.send(.string/        capturedCommand = (try? JSONSerialization.jsonObject(with:data) as? JSON) ?? [:]; ws?.send(.string/' main.swift > "$tmp/main.swift"
-cat >> "$tmp/main.swift" <<'SWIFT'
-import MediaPlayer
-MainActor.assumeIsolated {
-let app = NSApplication.shared
-app.setActivationPolicy(.prohibited)
-let controller = MenuApp()
-let player = controller.player
-func entries()->[String] {
-    controller.menuNeedsUpdate(controller.menu)
-    return controller.menu.items.map{$0.title}
-}
-precondition(entries().contains("Conectar Soloist…"))
-let options = controller.menu.items.first { $0.title == "Opciones" }!.submenu!
-precondition(options.items.filter { $0.representedObject as? String == "checkUpdates" }.count == 1)
-precondition(options.items.contains { $0.title == "Buscar actualizaciones…" && $0.isEnabled })
-precondition(!controller.appUpdates.checking && controller.appUpdates.available == nil)
-let settings = NSDictionary(contentsOfFile: "Info.plist")!
-for key in ["SUEnableAutomaticChecks", "SUAutomaticallyUpdate", "SUAllowsAutomaticUpdates"] {
-    precondition(settings[key] as? Bool == false)
-}
-for key in ["SURequireSignedFeed", "SUVerifyUpdateBeforeExtraction", "SURequireFeedBundleIdentifier"] {
-    precondition(settings[key] as? Bool == true)
-}
-print("Actualizaciones manuales y verificación de firmas OK")
-player.event(["type":"auth_state","logged_in":true,"is_active":true])
-player.event(["type":"playback_state","status":"playing","volume":60,"is_active":true,
-              "item":["decorations":["identity":["name":"Prueba"],"creators":[["entity":["decorations":["identity":["name":"Artista"]]]]]]]])
-let controls = entries()
-for action in ["pause", "skip_next", "skip_prev"] {
-    let button = controller.menu.items.first { $0.representedObject as? String == action }!
-    controller.menu.performActionForItem(at: controller.menu.index(of: button))
-    precondition(player.capturedCommand["command"] as? String == action)
-}
-let media = controller.mediaControls
-precondition(media.handle(.toggle) == .noActionableNowPlayingItem)
-// Socket suspendido. El test inspecciona los mensajes sin controlar otro reproductor.
-player.ws = URLSession.shared.webSocketTask(with: URL(string:"ws://127.0.0.1:1")!)
-media.update()
-media.update()
-precondition(media.registered)
-let center = MPNowPlayingInfoCenter.default()
-precondition(center.playbackState == .playing)
-precondition(center.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String == "Prueba")
-for (action, expected) in [(MediaControls.Action.toggle,"pause"),(.previous,"skip_prev"),(.next,"skip_next"),(.pause,"pause"),(.play,"play")] {
-    precondition(media.handle(action) == .success)
-    precondition(player.capturedCommand["command"] as? String == expected)
-}
-player.song.playing = false
-media.update()
-precondition(center.playbackState == .paused && media.handle(.toggle) == .success)
-precondition(player.capturedCommand["command"] as? String == "play")
-player.song.active = false
-media.update()
-precondition(!media.registered && media.handle(.next) == .noActionableNowPlayingItem)
-precondition(center.nowPlayingInfo == nil || center.nowPlayingInfo?.isEmpty == true)
-player.ws?.cancel()
-player.ws = nil
-player.song.active = true
-player.song.playing = true
-print("Controles del menú, comandos multimedia, pausa, reanudación y liberación de la sesión OK")
-let header = controller.menu.items.first?.view as! NowPlayingView
-precondition(header.title.stringValue == "Prueba" && header.artist.stringValue == "Artista")
-precondition(header.status.stringValue == "Reproduciendo")
-for label in ["Buscar en Spotify…","Pausar","Anterior","Siguiente","Volumen · 60 %","Activar aleatorio"] {precondition(controls.contains(label))}
-precondition(controller.menu.items.first(where:{$0.title.hasPrefix("Volumen")})?.submenu?.items.count == 11)
-player.event(["type":"playback_state","status":"paused","options":["shuffle":true]])
-let paused = entries()
-precondition(paused.contains("Reproducir") && paused.contains("Desactivar aleatorio"))
-player.event(["type":"auth_state","logged_in":false])
-precondition(!entries().contains("Prueba"))
-let sample = "1234567890abcdefghijkl"
-let uri = "spotify:playlist:" + sample
-let link = "https://open.spotify.com/intl-es/playlist/" + sample + "?si=omit"
-let p = Playlist(link:link, name:"  Con   espacios ")!
-precondition(p.uri == uri && p.name == "Con espacios")
-for bad in ["spotify:album:"+sample, "spotify:playlist:x", "https://open.spotify.com.evil.com/playlist/"+sample, "https://open.spotify.com/track/"+sample, uri+"\""] {
-    precondition(Playlist.parse(bad) == nil)
-}
-let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-defer {try? fm.removeItem(at:tmp)}
-controller.library = PlaylistStore(file:tmp)
-controller.library.observe(p)
-controller.library.observe(p)
-precondition(controller.library.recent.count == 1)
-player.event(["type":"auth_state","logged_in":true,"is_active":true])
-player.event(["type":"playback_state","status":"paused","context":["uri":uri,"decorations":["identity":["name":p.name]]]])
-func playlists() -> NSMenu {
-    _ = entries()
-    return controller.menu.items.first{$0.title == "Playlists"}!.submenu!
-}
-let pm = playlists()
-let choice = pm.items.first(where:{$0.title==p.name})!
-precondition(choice.state == .on && choice.isEnabled)
-pm.performActionForItem(at:pm.index(of:choice))
-precondition(player.capturedCommand["command"] as? String == "play")
-precondition(player.capturedCommand["uri"] as? String == uri)
-precondition(player.capturedCommand["type"] as? String == "command")
-print("Selección desde el menú y comando de reproducción con URI correcta OK")
-controller.handle(pm.items.first(where:{$0.representedObject as? String == "saveCurrent"})!)
-precondition(controller.library.recent.isEmpty && PlaylistStore(file:tmp).saved == [p])
-let remove = playlists().items.first(where:{$0.title=="Quitar de Compás"})!.submenu!
-controller.handle(remove.items.first!)
-controller.library.observe(p)
-precondition(PlaylistStore(file:tmp).all.isEmpty)
-controller.library.save(p)
-player.event(["type":"playback_state","status":"playing","context":["uri":"spotify:album:"+sample]])
-precondition(player.song.playlist == nil && playlists().items.first(where:{$0.title==p.name})?.state == .off)
-print("Enlaces, validación, persistencia, recientes, selección, guardado y eliminación local OK")
-print("Menú, metadatos, reproducción, pausa, volumen, aleatorio y desconexión OK")
-let imageURL = "https://i.scdn.co/image/abc"
-let covers: [JSON] = [["size":"small", "url":"https://i.scdn.co/image/small"],
-                      ["size":"default", "url":imageURL]]
-let art: JSON = ["visual_identity":["cover":covers]]
-var testSong = Song()
-testSong.apply(["item":["decorations":art]])
-precondition(testSong.cover?.absoluteString == imageURL)
-testSong.apply(["type":"playback_state","item":NSNull()])
-precondition(testSong.cover == nil)
-precondition(CoverView.soloist(["parent":["entity":["decorations":art]]])?.absoluteString == imageURL)
-precondition(CoverView.url("https://i.scdn.co.attacker.example/x") == nil)
-let images = [["url":imageURL]]
-let album: JSON = ["name":"Disco","uri":"spotify:album:"+sample,"images":images,"artists":[["name":"Grupo"]]]
-let track: JSON = ["name":"Tema","uri":"spotify:track:"+sample,"album":album,"artists":[["name":"Grupo"]]]
-let artist: JSON = ["name":"Grupo","uri":"spotify:artist:"+sample,"images":images]
-let list: JSON = ["name":"Lista","uri":uri,"owner":["display_name":"Autor"]]
-let results = SearchHit.parse(["tracks":["items":[track, ["name":"Invalido","uri":"spotify:track:x"]]],
-                               "artists":["items":[artist]],"albums":["items":[album]],
-                               "playlists":["items":[NSNull(),list] as [Any]]])
-precondition(results.map(\.kind) == [.track,.artist,.album,.playlist])
-precondition(results.map(\.detail) == ["Grupo","","Grupo","Autor"])
-precondition(results[0].image?.absoluteString == imageURL)
-precondition(Spotify.searchURL("A+B & C").absoluteString.contains("A%2BB%20%26%20C"))
-precondition(Spotify.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
-let callback = URL(string: Spotify.redirect + "?code=ok&state=xyz")
-precondition((try? Spotify.callback(callback, state:"xyz")) == "ok")
-precondition((try? Spotify.callback(callback, state:"wrong")) == nil)
-print("Portadas, resultados agrupados, parámetros de búsqueda y autorización PKCE OK")
-
-}
-SWIFT
 sdk=$(./sparkle.sh)
-swiftc -swift-version 5 -target arm64-apple-macos13.0 "$tmp/main.swift" Playlists.swift Artwork.swift Spotify.swift Search.swift MediaControls.swift MediaLaunch.swift Updates.swift -F "$sdk" -framework Sparkle -Xlinker -rpath -Xlinker "$sdk" -o "$tmp/test"
-"$tmp/test"
+out="$PWD/build/coverage"
+mkdir -p "$out"
+swiftc -parse-as-library -D TESTING -swift-version 5 -target arm64-apple-macos13.0 \
+    -profile-generate -profile-coverage-mapping -F "$sdk" -framework Sparkle \
+    -Xlinker -rpath -Xlinker "$sdk" *.swift MediaLauncher/*.swift Tests/*.swift -o "$out/test"
+rm -f "$out/tests.profraw" "$out/cli.profraw"
+LLVM_PROFILE_FILE="$out/cli.profraw" "$out/test" --enable-media-launch
+LLVM_PROFILE_FILE="$out/tests.profraw" "$out/test"
+xcrun llvm-profdata merge -sparse "$out/tests.profraw" "$out/cli.profraw" -o "$out/tests.profdata"
+args=("$out/test" -instr-profile="$out/tests.profdata" -ignore-filename-regex='/Tests/')
+xcrun llvm-cov report "${args[@]}" | tee "$out/report.txt"
+xcrun llvm-cov show "${args[@]}" -format=html -output-dir="$out/html"
+xcrun llvm-cov export "${args[@]}" -summary-only > "$out/summary.json"
+python3 Tests/coverage.py "$out/summary.json"

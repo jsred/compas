@@ -3,28 +3,33 @@ import Security
 
 typealias JSON = [String:Any]
 let fm = FileManager.default
-let root = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Compas")
+var home = fm.homeDirectoryForCurrentUser
+let root = home.appendingPathComponent("Library/Application Support/Compas")
 let dataDir = root.appendingPathComponent("Player")
-let cache = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/local.julian.compasmusica")
+let cache = home.appendingPathComponent("Library/Caches/local.julian.compasmusica")
 let binary = root.appendingPathComponent("soloist")
 let keyPath = dataDir.appendingPathComponent("credentials/api_key")
 let desktopID = "com.spotify.client"
 
 enum Vault {
+    static var delete = SecItemDelete
+    static var copyMatching = SecItemCopyMatching
+    static var update = SecItemUpdate
+    static var add = SecItemAdd
     static let match: JSON = [kSecClass as String:kSecClassGenericPassword,
                               kSecAttrService as String:"local.julian.compasmusica",
                               kSecAttrAccount as String:"Spotify Soloist"]
     static func remove(account: String) {
         var query = match
         query[kSecAttrAccount as String] = account
-        SecItemDelete(query as CFDictionary)
+        _ = delete(query as CFDictionary)
     }
     static func read(account: String = "Spotify Soloist") -> Data? {
         var query = match
         query[kSecAttrAccount as String] = account
         query[kSecReturnData as String] = true
         var value: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess else { return nil }
+        guard copyMatching(query as CFDictionary, &value) == errSecSuccess else { return nil }
         return value as? Data
     }
     static func store(_ data: Data, account: String = "Spotify Soloist") -> Bool {
@@ -33,9 +38,10 @@ enum Vault {
         guard let text = String(data:data,encoding:.utf8)?.trimmingCharacters(in:.whitespacesAndNewlines),
               !text.isEmpty, text.utf8.count < 8192, !text.contains(where: {$0.isWhitespace}) else {return false}
         let fields = [kSecValueData as String: Data(text.utf8)]
-        let result = SecItemUpdate(match as CFDictionary,fields as CFDictionary)
+        let result = update(match as CFDictionary,fields as CFDictionary)
         if result == errSecItemNotFound {
-            return SecItemAdd(match.merging(fields){_,b in b} as CFDictionary,nil) == errSecSuccess
+            match[kSecValueData as String] = fields[kSecValueData as String]
+            return add(match as CFDictionary,nil) == errSecSuccess
         }
         return result == errSecSuccess
     }
@@ -91,7 +97,17 @@ func process(_ url:URL, _ args:[String]) -> Process {
     return p
 }
 
-final class Player {
+protocol PlaybackSocket: AnyObject {
+    func resume()
+    func cancel(with closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?)
+    func send(_ message: URLSessionWebSocketTask.Message, completionHandler: @escaping @Sendable (Error?) -> Void)
+    func receive(completionHandler: @escaping @Sendable (Result<URLSessionWebSocketTask.Message, Error>) -> Void)
+}
+extension URLSessionWebSocketTask: PlaybackSocket {}
+
+@MainActor final class Player {
+    var makeSocket: (URL) -> PlaybackSocket = URLSession.shared.webSocketTask(with:)
+    var makeProcess = process
     var child: Process?
     // Al actualizar la app, conservar la reproducción del motor que sigue vivo.
     private var attached: pid_t?
@@ -120,7 +136,7 @@ final class Player {
               let port = UInt16(field("ws.port")),port > 0 else {return nil}
         return URL(string:"ws://127.0.0.1:\(port)")
     }
-    var ws: URLSessionWebSocketTask?
+    var ws: PlaybackSocket?
     var song = Song()
     var logged = false
     var message = ""
@@ -142,7 +158,7 @@ final class Player {
         do {
             try fm.createDirectory(at:dataDir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
             try fm.createDirectory(at:cache,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-            let setup = process(binary, ["setup-api-key","-D",dataDir.path])
+            let setup = makeProcess(binary, ["setup-api-key","-D",dataDir.path])
             let pipe = Pipe()
             setup.standardInput = pipe
             try setup.run()
@@ -154,7 +170,7 @@ final class Player {
                 changed()
                 return
             }
-            let p = process(binary,["-n","Compás Mac","-D",dataDir.path,"-C",cache.path,"-z","250","-w","127.0.0.1:0"])
+            let p = makeProcess(binary,["-n","Compás Mac","-D",dataDir.path,"-C",cache.path,"-z","250","-w","127.0.0.1:0"])
             p.terminationHandler = { [weak self] proc in
                 DispatchQueue.main.async {
                     guard let self, proc === self.child else {return}
@@ -179,7 +195,7 @@ final class Player {
             changed()
         }
     }
-    private func waitForExit(_ key:Data, _ attempt:Int) {
+    func waitForExit(_ key:Data, _ attempt:Int) {
         if closing { return }
         if livePID() == nil { start(key); return }
         if attempt > 50 {message = "Soloist sigue activo"; _ = attach(); changed(); return}
@@ -211,15 +227,16 @@ final class Player {
         openSocket(address)
     }
     private func openSocket(_ address:URL) {
-        let socket = URLSession.shared.webSocketTask(with:address)
+        let socket = makeSocket(address)
         ws = socket
         socket.resume()
         receive(socket)
     }
-    func receive(_ socket:URLSessionWebSocketTask) {
+    func receive(_ socket: PlaybackSocket) {
+        let identity = ObjectIdentifier(socket)
         socket.receive { [weak self] result in
             DispatchQueue.main.async {
-                guard let self, socket === self.ws else {return}
+                guard let self, let socket = self.ws, ObjectIdentifier(socket) == identity else {return}
                 switch result {
                 case .success(let frame):
                     if case .string(let text) = frame,
@@ -268,7 +285,8 @@ final class Player {
         var request = fields
         request["type"] = "command"
         request["command"] = command
-        guard let data = try? JSONSerialization.data(withJSONObject:request) else {return}
+        guard JSONSerialization.isValidJSONObject(request),
+              let data = try? JSONSerialization.data(withJSONObject:request) else {return}
         ws?.send(.string(String(decoding:data,as:UTF8.self))) { [weak self] error in
             if error != nil {
                 DispatchQueue.main.async {self?.message = "No se pudo enviar el comando"; self?.changed()}
@@ -277,22 +295,31 @@ final class Player {
     }
 }
 
-final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    var modal = NSAlert.runModal
+    var makeProcess = process
+    var motorURL = Bundle.main.url(forResource: "motor", withExtension: "sh")
+    var desktopApps = NSRunningApplication.runningApplications(withBundleIdentifier:)
+    var execute = NSAppleScript.executeAndReturnError
+    var click = NSControl.performClick
+    var arguments = CommandLine.arguments
     let player = Player()
     lazy var mediaControls = MediaControls(player: player)
     var library = PlaylistStore()
+    var useSectionHeaders = true
     let menu = NSMenu()
     var menuIsOpen = false
     var bar: NSStatusItem!
     var desktopSong = Song()
     weak var nowPlaying: NowPlayingView?
     @MainActor lazy var search = SearchPanel(app: self)
+    var shortcutKey = SearchShortcut.defaultKey
     var shortcut: SearchShortcut?
     var desktopRequest: Process?
     let appUpdates = AppUpdates()
     var updating = false
     var hasKey = false
-    var desktopRunning:Bool { !NSRunningApplication.runningApplications(withBundleIdentifier:desktopID).isEmpty }
+    var desktopRunning:Bool { !desktopApps(desktopID).isEmpty }
     var local:Bool { player.logged && (player.song.active || !desktopRunning) }
     func applicationDidFinishLaunching(_ note:Notification) {
         library = PlaylistStore(file:root.appendingPathComponent("playlists.json"))
@@ -300,12 +327,12 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bar.button?.image = icon("music.note","Compás")
         bar.button?.setAccessibilityLabel("Compás")
         bar.menu = menu
-        shortcut = SearchShortcut { [weak self] in self?.search.show() }
+        shortcut = SearchShortcut(keyCode: shortcutKey) { [weak self] in self?.search.show() }
         menu.delegate = self
         menu.autoenablesItems = false
         setupMediaLaunch()
-        if UserDefaults.standard.bool(forKey: "restoreMediaLauncher") {
-            UserDefaults.standard.removeObject(forKey: "restoreMediaLauncher")
+        if MediaLaunch.defaults.bool(forKey: "restoreMediaLauncher") {
+            MediaLaunch.defaults.removeObject(forKey: "restoreMediaLauncher")
             if [.notRegistered, .notFound].contains(MediaLaunch.service.status) { toggleMediaLaunch() }
         }
         player.changed = { [weak self] in self?.refresh() }
@@ -360,7 +387,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Spotify de escritorio no siempre incluye la carátula en sus notificaciones.
     func loadDesktopCover() {
         guard desktopRunning, desktopSong.cover == nil, desktopRequest == nil else { return }
-        let p = process(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", """
+        let p = makeProcess(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", """
         if application id "com.spotify.client" is running then
             tell application id "com.spotify.client"
                 return (artwork url of current track) & linefeed & (name of current track) & linefeed & (artist of current track) & linefeed & (player state as text)
@@ -469,8 +496,8 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let a = NSAlert()
         a.messageText = title
         a.informativeText = text
-        NSApp.activate(ignoringOtherApps:true)
-        a.runModal()
+        MediaLaunch.application.activate(ignoringOtherApps: true)
+        _ = modal(a)()
     }
     func setup() {
         let a = NSAlert()
@@ -482,8 +509,8 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         a.window.initialFirstResponder = field
         a.addButton(withTitle:"Conectar")
         a.addButton(withTitle:"Cancelar")
-        NSApp.activate(ignoringOtherApps:true)
-        guard a.runModal() == .alertFirstButtonReturn else {return}
+        MediaLaunch.application.activate(ignoringOtherApps: true)
+        guard modal(a)() == .alertFirstButtonReturn else {return}
         let key = Data(field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines).utf8)
         guard Vault.store(key) else {alert("No se guardó la clave","Revisá la clave y el acceso al Llavero.");return}
         hasKey = true
@@ -493,13 +520,13 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard desktopRunning else {return}
         let script = NSAppleScript(source:"tell application id \"com.spotify.client\" to \(action)")
         var error:NSDictionary?
-        script?.executeAndReturnError(&error)
+        if let script { _ = execute(script)(&error) }
         if error != nil {alert("No se pudo controlar Spotify","Revisá el permiso de Compás en Configuración del Sistema → Privacidad y seguridad → Automatización.")}
     }
     func update() {
-        guard !updating, let path = Bundle.main.url(forResource:"motor",withExtension:"sh") else {return}
+        guard !updating, let path = motorURL else {return}
         updating = true
-        let p = process(URL(fileURLWithPath:"/bin/zsh"),[path.path])
+        let p = makeProcess(URL(fileURLWithPath:"/bin/zsh"),[path.path])
         p.terminationHandler = { proc in
             DispatchQueue.main.async {
                 self.updating = false
@@ -528,12 +555,12 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "search": search.show()
         case "addPlaylist": addByLink()
         case "saveCurrent": if let list = player.song.playlist {library.save(list)}
-        case "quit": NSApp.terminate(nil)
+        case "quit": MediaLaunch.application.terminate(nil)
         case "key": setup()
-        case "dashboard": NSWorkspace.shared.open(URL(string:"https://developer.spotify.com/dashboard/soloist")!)
+        case "dashboard": _ = MediaLaunch.workspace.open(URL(string:"https://developer.spotify.com/dashboard/soloist")!)
         case "open":
-            if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier:desktopID) {
-                NSWorkspace.shared.openApplication(at:app,configuration:.init())
+            if let app = MediaLaunch.workspace.urlForApplication(withBundleIdentifier: desktopID) {
+                MediaLaunch.workspace.openApplication(at: app, configuration: .init(), completionHandler: nil)
             }
         case "restart": if let key = Vault.read() {player.start(key)} else {setup()}
         case "update": update()
@@ -550,25 +577,41 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
-umask(0o077)
-if CommandLine.arguments.contains("--unregister-media-launch") {
-    do { try MediaLaunch.service.unregister(); exit(0) }
-    catch { print(error as NSError); exit(1) }
-}
-if CommandLine.arguments.contains("--enable-media-launch") {
-    if [.notRegistered, .notFound].contains(MediaLaunch.service.status) {
-        do { try MediaLaunch.service.register() }
-        catch { print(error as NSError); exit(1) }
+#if !TESTING
+@main
+#endif
+enum Compas {
+    static func command(_ arguments: [String], input: FileHandle = .standardInput) -> Int32? {
+        do {
+            if arguments.contains("--unregister-media-launch") {
+                try MediaLaunch.service.unregister()
+                return 0
+            }
+            if arguments.contains("--enable-media-launch") {
+                if [.notRegistered, .notFound].contains(MediaLaunch.service.status) {
+                    try MediaLaunch.service.register()
+                }
+                print("Media launcher:", MediaLaunch.service.status.rawValue)
+                return MediaLaunch.service.status == .enabled ? 0 : 1
+            }
+            if arguments.contains("--import-key") {
+                let key = input.readDataToEndOfFile()
+                return Vault.store(key) && Vault.read() != nil ? 0 : 1
+            }
+            return nil
+        } catch {
+            print(error as NSError)
+            return 1
+        }
     }
-    print("Media launcher:", MediaLaunch.service.status.rawValue)
-    exit(MediaLaunch.service.status == .enabled ? 0 : 1)
+
+    @MainActor static func main() {
+        umask(0o077)
+        if let code = command(CommandLine.arguments) { exit(code) }
+        let app = NSApplication.shared
+        let delegate = MenuApp()
+        app.setActivationPolicy(.accessory)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { MediaLaunch.application.run() }
+    }
 }
-if CommandLine.arguments.contains("--import-key") {
-    let key = FileHandle.standardInput.readDataToEndOfFile()
-    exit(Vault.store(key) && Vault.read() != nil ? 0 : 1)
-}
-let app = NSApplication.shared
-let delegate = MenuApp()
-app.setActivationPolicy(.accessory)
-app.delegate = delegate
-app.run()

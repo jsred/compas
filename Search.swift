@@ -6,21 +6,24 @@ final class SearchShortcut {
     private var key: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private let action: () -> Void
-    init?(_ action: @escaping () -> Void) {
+    static var register = RegisterEventHotKey
+    static let defaultKey = UInt32(kVK_ANSI_F)
+    init?(keyCode: UInt32, _ action: @escaping () -> Void) {
         self.action = action
         let target = GetApplicationEventTarget()
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let id = EventHotKeyID(signature: 0x436D7073, id: 1)
-        guard RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey), id, target, 0, &key) == noErr,
-              InstallEventHandler(target, { _, event, context in
-                  guard let context, let event else { return OSStatus(eventNotHandledErr) }
-                  var id = EventHotKeyID()
-                  GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                                    nil, MemoryLayout.size(ofValue: id), nil, &id)
-                  guard id.signature == 0x436D7073 else { return OSStatus(eventNotHandledErr) }
-                  Unmanaged<SearchShortcut>.fromOpaque(context).takeUnretainedValue().action()
-                  return noErr
-              }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &handler) == noErr else { return nil }
+        guard Self.register(keyCode, UInt32(controlKey | optionKey), id, target, 0, &key) == noErr,
+              InstallEventHandler(target, Self.handleEvent, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &handler) == noErr else { return nil }
+    }
+    static let handleEvent: EventHandlerUPP = { _, event, context in
+        guard let context, let event else { return OSStatus(eventNotHandledErr) }
+        var id = EventHotKeyID()
+        GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                          nil, MemoryLayout.size(ofValue: id), nil, &id)
+        guard id.signature == 0x436D7073 else { return OSStatus(eventNotHandledErr) }
+        Unmanaged<SearchShortcut>.fromOpaque(context).takeUnretainedValue().action()
+        return noErr
     }
     deinit {
         if let key { UnregisterEventHotKey(key) }
@@ -28,7 +31,7 @@ final class SearchShortcut {
     }
 }
 
-private final class ResultCell: NSTableCellView {
+final class ResultCell: NSTableCellView {
     let cover = CoverView()
     let name = NSTextField(labelWithString: "")
     let detail = NSTextField(labelWithString: "")
@@ -44,7 +47,7 @@ private final class ResultCell: NSTableCellView {
         detail.font = .systemFont(ofSize: 12)
         detail.textColor = .secondaryLabelColor
     }
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { return nil }
     override func layout() {
         super.layout()
         cover.frame = NSRect(x: 6, y: 4, width: 38, height: 38)
@@ -63,17 +66,20 @@ private final class ResultCell: NSTableCellView {
 @MainActor
 final class SearchPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
     private unowned let app: MenuApp
-    private let spotify = Spotify()
+    var spotify = Spotify()
+    var sheet = NSAlert.beginSheetModal(for:completionHandler:)
+    var pasteboard = NSPasteboard.general
+    var present = NSWindow.makeKeyAndOrderFront
     private let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 540, height: 484),
                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    private let field = NSSearchField(frame: NSRect(x: 16, y: 434, width: 508, height: 32))
-    private let table = NSTableView()
-    private let status = NSTextField(wrappingLabelWithString: "")
+    let field = NSSearchField(frame: NSRect(x: 16, y: 434, width: 508, height: 32))
+    let table = NSTableView()
+    let status = NSTextField(wrappingLabelWithString: "")
     private let account = NSButton()
     private let empty = NSView(frame: NSRect(x: 20, y: 150, width: 500, height: 200))
-    private let hint = NSTextField(labelWithString: "")
+    let hint = NSTextField(labelWithString: "")
     private let help = NSTextField(wrappingLabelWithString: "")
-    private var pending: Task<Void, Never>?
+    private(set) var pending: Task<Void, Never>?
     private var busy = false
     private enum Row { case heading(String), item(SearchHit) }
     private var rows: [Row] = []
@@ -138,8 +144,8 @@ final class SearchPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource,
         window.initialFirstResponder = field
     }
     func show() {
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        MediaLaunch.application.activate(ignoringOtherApps: true)
+        present(window)(nil)
         window.makeFirstResponder(field)
         field.selectText(nil)
         if !busy { update() }
@@ -249,7 +255,7 @@ final class SearchPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource,
             return cell
         }
     }
-    @objc private func clicked() { play(table.clickedRow) }
+    @objc func clicked() { play(table.clickedRow) }
     private func setBusy(_ value: Bool) {
         busy = value
         account.isEnabled = !value
@@ -275,7 +281,7 @@ final class SearchPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource,
             }
         }
     }
-    @objc private func configure() {
+    @objc func configure() {
         let alert = NSAlert()
         alert.messageText = "Conectar el buscador a Spotify"
         alert.informativeText = """
@@ -301,7 +307,7 @@ final class SearchPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource,
         alert.addButton(withTitle: "Autorizar")
         alert.addButton(withTitle: "Cancelar")
         if spotify.connected { alert.addButton(withTitle: "Desconectar") }
-        alert.beginSheetModal(for: window) { [self] result in
+        sheet(alert)(window) { [self] result in
             if result == .alertThirdButtonReturn {
                 spotify.disconnect()
                 update()
@@ -315,7 +321,7 @@ final class SearchPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource,
             help.stringValue = ""
             setBusy(true)
             status.stringValue = "Esperando la autorización de Spotify…"
-            Task {
+            pending = Task {
                 defer { setBusy(false) }
                 do {
                     try await spotify.connect(clientID: clientID, window: window)
@@ -328,11 +334,11 @@ final class SearchPanel: NSObject, NSSearchFieldDelegate, NSTableViewDataSource,
             }
         }
     }
-    @objc private func openDashboard() {
-        NSWorkspace.shared.open(URL(string: "https://developer.spotify.com/dashboard")!)
+    @objc func openDashboard() {
+        _ = MediaLaunch.workspace.open(URL(string: "https://developer.spotify.com/dashboard")!)
     }
-    @objc private func copyRedirect() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(Spotify.redirect, forType: .string)
+    @objc func copyRedirect() {
+        pasteboard.clearContents()
+        pasteboard.setString(Spotify.redirect, forType: .string)
     }
 }

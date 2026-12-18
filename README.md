@@ -13,6 +13,10 @@
   · Apple Silicon · macOS 13 or later · <a href="LICENSE">MIT license</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/jsred/compas/actions/workflows/ci.yml"><img src="https://github.com/jsred/compas/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+</p>
+
 Click the music note to see the current track, artist, and album artwork. Pause playback, skip a track, adjust the volume, or switch playlists without leaving the app you’re working in.
 
 Start with the Spotify desktop app. If you have Spotify Premium, you can also [play music through Soloist](#play-music-without-the-spotify-desktop-app) or [search Spotify](#search-spotify) from the keyboard.
@@ -71,6 +75,10 @@ Compás is a native Swift app built with AppKit. On an Apple Silicon Mac with th
 ```
 
 The first build downloads a pinned version of [Sparkle](https://sparkle-project.org/), verifies its SHA-256 checksum, and creates `build/Compás.app`.
+
+[GitHub Actions](https://github.com/jsred/compas/actions/workflows/ci.yml) runs both commands on every push and pull request. The test suite uses simulated Spotify responses and a temporary library. It requires no Spotify account or credentials.
+
+`./test.sh` requires 100% line, function, and region coverage for every Swift file in the app and its login helper. Open `build/coverage/html/index.html` locally or download the **coverage** artifact from a CI run to inspect the report.
 
 For a live playback check, run `./verify-live.sh` with **Compás Mac** active, a track with artwork playing, and at least one playlist saved in Compás.
 

@@ -1,0 +1,352 @@
+import AppKit
+import AuthenticationServices
+import Carbon.HIToolbox
+import CoreAudio
+import MediaPlayer
+import Sparkle
+
+final class StubLogin: ASWebAuthenticationSession {
+    override func start() -> Bool { false }
+}
+final class StubWindow: NSWindow {
+    override func makeKeyAndOrderFront(_ sender: Any?) {}
+}
+final class StubAlert: NSAlert {
+    override func runModal() -> NSApplication.ModalResponse { .alertFirstButtonReturn }
+    override func beginSheetModal(
+        for window: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil
+    ) {}
+}
+final class SystemSpy: ApplicationActions, WorkspaceActions, UpdatePresenter {
+    var runs = 0
+    var activated = false
+    var terminated = false
+    var link: URL?
+    var launched: URL?
+    var arguments: [String] = []
+    var started = false
+    var checks = 0
+    func run() { runs += 1 }
+    func activate(ignoringOtherApps flag: Bool) { activated = flag }
+    func terminate(_ sender: Any?) { terminated = true }
+    func open(_ url: URL) -> Bool {
+        link = url
+        return true
+    }
+    func urlForApplication(withBundleIdentifier identifier: String) -> URL? {
+        precondition(identifier == desktopID)
+        return home
+    }
+    func openApplication(
+        at url: URL, configuration: NSWorkspace.OpenConfiguration,
+        completionHandler: (@Sendable (NSRunningApplication?, Error?) -> Void)?
+    ) {
+        launched = url
+        arguments = configuration.arguments
+    }
+    func startUpdater() { started = true }
+    func checkForUpdates(_ sender: Any?) {
+        precondition(started)
+        checks += 1
+    }
+}
+let systemSpy = SystemSpy()
+
+@MainActor func systemTests() async throws {
+    Compas.main()
+    LauncherEntry.main()
+    NSApp.delegate = nil
+    precondition(systemSpy.runs == 2)
+    fakeLogin.status = .requiresApproval
+    precondition(Compas.command(["--enable-media-launch"]) == 1)
+    fakeLogin.status = .notRegistered
+    precondition(Compas.command(["--enable-media-launch"]) == 0)
+    precondition(Compas.command(["--import-key"], input: .nullDevice) == 1)
+    fakeLogin.failing = true
+    precondition(Compas.command(["--unregister-media-launch"]) == 1)
+    fakeLogin.failing = false
+    precondition(Compas.command(["--unregister-media-launch"]) == 0)
+    precondition(Vault.read() == nil)
+    let pipe = Pipe()
+    pipe.fileHandleForWriting.write(Data("test-key\n".utf8))
+    try pipe.fileHandleForWriting.close()
+    precondition(Compas.command(["--import-key"], input: pipe.fileHandleForReading) == 0)
+    precondition(Vault.read() == Data("test-key".utf8))
+    precondition(!Vault.store(Data("invalid key".utf8)))
+
+    let app = MenuApp()
+    precondition(app.modal(StubAlert())() == .alertFirstButtonReturn)
+    app.click(NSButton())(nil)
+    var error: NSDictionary?
+    let result = app.execute(NSAppleScript(source: "return 2")!)(&error)
+    precondition(result.int32Value == 2 && error == nil)
+    app.isolateUI()
+    app.arguments = ["--show-media-menu"]
+    var clicks = 0
+    app.click = { _ in { _ in clicks += 1 } }
+    MediaLaunch.defaults.set(true, forKey: "restoreMediaLauncher")
+    let start = Notification(name: NSApplication.didFinishLaunchingNotification)
+    app.applicationDidFinishLaunching(start)
+    await eventually("show menu") { clicks == 1 }
+    precondition(fakeLogin.status == .enabled && app.hasKey && systemSpy.activated)
+    app.menuNeedsUpdate(app.menu)
+    precondition(app.menu.items.contains { $0.keyEquivalent == "f" })
+    app.publishMediaState()
+    app.menuNeedsUpdate(NSMenu())
+    app.handle(NSMenuItem())
+    app.desktop("next track")
+    app.update()
+    app.menuWillOpen(app.menu)
+    app.showMediaMenu()
+    precondition(clicks == 1)
+    app.menuDidClose(app.menu)
+    app.select("mediaLaunch")
+    precondition(fakeLogin.status == .notRegistered)
+    fakeLogin.afterRegistration = .requiresApproval
+    app.toggleMediaLaunch()
+    app.menuNeedsUpdate(app.menu)
+    app.toggleMediaLaunch()
+    precondition(FakeLogin.settingsOpened == 2)
+    fakeLogin.status = .notRegistered
+    fakeLogin.afterRegistration = .enabled
+    fakeLogin.failing = true
+    app.toggleMediaLaunch()
+    fakeLogin.failing = false
+    var presented = false
+    app.search.present = { _ in { _ in presented = true } }
+    var event: EventRef?
+    CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), 0, 0, &event)
+    defer { ReleaseEvent(event) }
+    var id = EventHotKeyID(signature: 0x436D_7073, id: 1)
+    let context = Unmanaged.passUnretained(app.shortcut!).toOpaque()
+    precondition(SearchShortcut.handleEvent(nil, nil, nil) == OSStatus(eventNotHandledErr))
+    precondition(SearchShortcut.handleEvent(nil, event, context) == OSStatus(eventNotHandledErr))
+    SetEventParameter(
+        event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+        MemoryLayout.size(ofValue: id), &id)
+    precondition(SearchShortcut.handleEvent(nil, event, context) == noErr && presented)
+    let register = SearchShortcut.register
+    SearchShortcut.register = { _, _, _, _, _, _ in OSStatus(eventHotKeyExistsErr) }
+    precondition(SearchShortcut(keyCode: app.shortcutKey) {} == nil)
+    SearchShortcut.register = register
+    app.shortcut = nil
+    app.select("open")
+    precondition(systemSpy.launched == home)
+    app.select("dashboard")
+    precondition(systemSpy.link?.path == "/dashboard/soloist")
+    Vault.remove(account: "Spotify Soloist")
+    app.select("restart")
+    app.modal = { _ in { .alertFirstButtonReturn } }
+    app.setup()
+    precondition(Vault.read() == nil)
+    app.modal = { alert in
+        {
+            (alert.accessoryView as? NSSecureTextField)?.stringValue = "new-key"
+            return .alertFirstButtonReturn
+        }
+    }
+    app.select("key")
+    precondition(Vault.read() == Data("new-key".utf8))
+    app.select("restart")
+    app.motorURL = home
+    for path in ["/usr/bin/true", "/usr/bin/false", "/missing"] {
+        app.makeProcess = { _, _ in tool(path) }
+        app.select("update")
+        app.menuNeedsUpdate(app.menu)
+        await eventually("motor update") { !app.updating }
+    }
+    app.music(start)
+    app.desktopApps = { _ in [.current] }
+    app.makeProcess = { _, _ in tool("/missing") }
+    app.loadDesktopCover()
+    precondition(app.desktopRequest == nil)
+    app.makeProcess = { _, _ in tool("/usr/bin/true") }
+    app.loadDesktopCover()
+    await eventually("missing metadata") { app.desktopRequest == nil }
+    app.makeProcess = { _, _ in tool("/bin/sleep", ["10"]) }
+    app.loadDesktopCover()
+    let cancelled = app.desktopRequest!
+    app.music(start)
+    await eventually("cancelled metadata") { !cancelled.isRunning }
+    app.makeProcess = { _, _ in tool("/usr/bin/printf", ["https://i.scdn.co/image/test\\nTitle\\nBand\\nplaying"])
+    }
+    app.menuNeedsUpdate(app.menu)
+    await eventually("desktop cover") { app.desktopRequest == nil }
+    precondition(app.desktopSong.name == "Title" && app.desktopSong.playing && app.desktopSong.cover != nil)
+    app.music(
+        Notification(
+            name: start.name, userInfo: ["Name": "Track", "Artist": "Singer", "Player State": "Playing"]))
+    precondition(app.desktopSong.artist == "Singer" && app.desktopSong.playing)
+    await eventually("refresh cover") { app.desktopRequest == nil }
+    app.execute = { _ in
+        { error in
+            error?.pointee = ["failure": true]
+            return NSAppleEventDescriptor.null()
+        }
+    }
+    app.desktop("playpause")
+    var actions: [String] = []
+    app.execute = { script in
+        { _ in
+            actions.append(script.source!)
+            return NSAppleEventDescriptor.null()
+        }
+    }
+    for action in ["desktopToggle", "desktopPrev", "desktopNext", "deskvol-40"] { app.select(action) }
+    let uri = "spotify:playlist:1234567890abcdefghijkl"
+    app.playPlaylist(Playlist(link: uri, name: "List")!)
+    precondition(actions.count == 5 && actions.last!.contains(uri))
+    let player = app.player
+    let socket = FakeSocket()
+    player.ws = socket
+    player.event(["type": "auth_state", "logged_in": true])
+    app.menuNeedsUpdate(app.menu)
+    precondition(app.menu.items.contains { $0.title == "Escuchar en esta Mac" })
+    player.event(["type": "playback_state", "item": JSON()])
+    player.event([
+        "type": "playback_state", "is_active": true, "status": "playing",
+        "context": ["uri": uri, "decorations": ["identity": ["name": "Test"]]],
+        "position": ["position_ms": 1500.0],
+        "item": ["decorations": ["identity": ["name": "Test"], "playback": ["duration_ms": 3000.0]]],
+    ])
+    precondition(player.song.duration == 3 && player.song.position == 1.5)
+    precondition(app.library.recent.first?.uri == uri && app.mediaControls.registered)
+    app.select("shuffle")
+    precondition(socket.command["enabled"] as? Bool == true)
+    app.select("vol-50")
+    app.select("vol-101")
+    app.select("")
+    precondition(socket.command["volume"] as? Int == 50)
+    let next = app.mediaControls.handler(for: .next)
+    let status = await Task.detached { next(nil) }.value
+    precondition(status == .success && socket.command["command"] as? String == "skip_next")
+    precondition(next(nil) == .success)
+    let stale = MediaControls(player: player).handler(for: .play)
+    let unavailable = await Task.detached { stale(nil) }.value
+    precondition(unavailable == .noActionableNowPlayingItem && stale(nil) == .noActionableNowPlayingItem)
+    try await updateTests(app)
+    app.select("quit")
+    precondition(systemSpy.terminated)
+    app.applicationWillTerminate(start)
+    precondition(player.ws == nil && !player.closing)
+    MediaLaunch.notifications.removeObserver(app)
+    try await launcherTests(start)
+    print("App lifecycle, desktop controls, shortcut, updates and launcher OK")
+}
+
+@MainActor func updateTests(_ app: MenuApp) async throws {
+    let updates = app.appUpdates
+    let updater = (updates.controller as! SPUStandardUpdaterController).updater
+    updates.controller = systemSpy
+    updates.session = FakeHTTP.session()
+    updates.feed = nil
+    app.select("checkUpdates")
+    precondition(!updates.checking)
+    updates.feed = "https://example.org/appcast.xml"
+    FakeHTTP.reply = { _ in (200, Data()) }
+    var abandoned: MenuApp? = MenuApp()
+    abandoned!.appUpdates.feed = updates.feed
+    abandoned!.appUpdates.session = updates.session
+    abandoned!.select("checkUpdates")
+    abandoned = nil
+    for code in [404, 0, 200] {
+        FakeHTTP.reply = { request in
+            precondition(request.httpMethod == "HEAD")
+            return (code, Data())
+        }
+        app.select("checkUpdates")
+        app.select("checkUpdates")
+        precondition(updates.checking)
+        app.menuNeedsUpdate(app.menu)
+        await eventually("version check") { !updates.checking }
+    }
+    precondition(systemSpy.checks == 1)
+    let item = SUAppcastItem(dictionary: [
+        "enclosure": [
+            "url": "https://example.org/app.zip",
+            "sparkle:version": "2", "sparkle:shortVersionString": "1.1",
+        ]
+    ])!
+    updates.updater(updater, didFindValidUpdate: item)
+    app.menuNeedsUpdate(app.menu)
+    let options = app.menu.items.first { $0.title == "Opciones" }!.submenu!
+    precondition(options.items.contains { $0.title == "Actualizar a Compás 1.1…" })
+    app.updating = true
+    app.menuNeedsUpdate(app.menu)
+    app.updating = false
+    updates.updaterDidNotFindUpdate(updater, error: failure)
+    precondition(updates.available == nil)
+    fakeLogin.status = .enabled
+    fakeLogin.failing = true
+    updates.updaterWillRelaunchApplication(updater)
+    precondition(!MediaLaunch.defaults.bool(forKey: "restoreMediaLauncher"))
+    fakeLogin.failing = false
+    updates.updaterWillRelaunchApplication(updater)
+    precondition(updates.relaunching && MediaLaunch.defaults.bool(forKey: "restoreMediaLauncher"))
+}
+
+@MainActor func launcherTests(_ start: Notification) async throws {
+    let launcher = Launcher()
+    precondition(launcher.applications(MediaLaunch.appID).isEmpty)
+    launcher.getProperty = { _, _, _, _, _, _ in -1 }
+    launcher.applicationDidFinishLaunching(start)
+    launcher.closed(start)
+    let other = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier != nil }!
+    let identifier = MediaLaunch.appID
+    MediaLaunch.appID = other.bundleIdentifier!
+    launcher.closed(Notification(name: start.name, userInfo: [NSWorkspace.applicationUserInfoKey: other]))
+    MediaLaunch.appID = identifier
+    try await Task.sleep(nanoseconds: 700_000_000)
+    launcher.getProperty = { _, property, _, _, _, value in
+        let device = property.pointee.mSelector == kAudioHardwarePropertyDefaultOutputDevice
+        value.storeBytes(of: UInt32(device ? 98765 : 0), as: UInt32.self)
+        return noErr
+    }
+    var address = AudioObjectPropertyAddress()
+    launcher.deviceChanged(1, &address)
+    launcher.deviceChanged(1, &address)
+    launcher.audioChanged(1, &address)
+    var queried = false
+    launcher.applications = { _ in
+        queried = true
+        return [.current]
+    }
+    let idle = Notification(name: MediaLaunch.state, object: "idle")
+    launcher.playerChanged(idle)
+    await eventually("media state query") { queried }
+    let quiet = launcher.getProperty
+    launcher.getProperty = { _, _, _, _, _, _ in -1 }
+    launcher.playerChanged(idle)
+    launcher.getProperty = quiet
+    launcher.applications = { _ in [] }
+    launcher.audioChanged(1, &address)
+    let center = MPNowPlayingInfoCenter.default()
+    await eventually("ready") { center.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String == "Abrir Compás" }
+    launcher.playerChanged(idle)
+    launcher.deviceChanged(1, &address)
+    launcher.audioChanged(1, &address)
+    launcher.applications = { _ in
+        queried = true
+        return [.current]
+    }
+    await eventually("armed") { center.playbackState == .paused }
+    queried = false
+    precondition(launcher.handleCommand(nil) == .success)
+    await eventually("existing app") { queried }
+    let unbundled = Launcher()
+    unbundled.openMenu()
+    let cold = Launcher()
+    let parent = home.appendingPathComponent("Compas.app")
+    try fm.createDirectory(at: parent.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+    let info = ["CFBundleIdentifier": MediaLaunch.appID, "CFBundlePackageType": "APPL"]
+    try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        .write(to: parent.appendingPathComponent("Contents/Info.plist"))
+    cold.bundleURL = parent.appendingPathComponent("Contents/Library/LoginItems/Helper.app")
+    cold.openMenu()
+    precondition(systemSpy.launched?.path == parent.path && systemSpy.arguments == ["--show-media-menu"])
+    systemSpy.launched = nil
+    cold.openMenu()
+    precondition(systemSpy.launched == nil)
+    center.playbackState = .stopped
+    center.nowPlayingInfo = nil
+}

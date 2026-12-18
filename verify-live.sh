@@ -3,8 +3,10 @@ set -eu
 cd "${0:A:h}"
 tmp="$(mktemp -d)"
 trap '/bin/rm -rf "$tmp"' EXIT
-sed '/^umask(/,$d' main.swift > "$tmp/main.swift"
-cat >> "$tmp/main.swift" <<'SWIFT'
+cat > "$tmp/Live.swift" <<'SWIFT'
+import AppKit
+@main struct Live {
+@MainActor static func main() {
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 let controller = MenuApp()
@@ -40,7 +42,9 @@ player.changed = {
 precondition(player.attach())
 DispatchQueue.main.asyncAfter(deadline:.now()+12){exit(1)}
 RunLoop.main.run()
+}
+}
 SWIFT
 sdk=$(./sparkle.sh)
-swiftc -swift-version 5 -target arm64-apple-macos13.0 "$tmp/main.swift" Playlists.swift Artwork.swift Spotify.swift Search.swift MediaControls.swift MediaLaunch.swift Updates.swift -F "$sdk" -framework Sparkle -Xlinker -rpath -Xlinker "$sdk" -o "$tmp/test"
+swiftc -D TESTING -parse-as-library -swift-version 5 -target arm64-apple-macos13.0 main.swift "$tmp/Live.swift" Playlists.swift Artwork.swift Spotify.swift Search.swift MediaControls.swift MediaLaunch.swift Updates.swift -F "$sdk" -framework Sparkle -Xlinker -rpath -Xlinker "$sdk" -o "$tmp/test"
 "$tmp/test"

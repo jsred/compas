@@ -19,11 +19,11 @@ done
 iconutil --convert icns "$icons" --output "$app/Contents/Resources/Compas.icns"
 
 cp MediaLauncher/Info.plist "$helper/Contents/"
-swiftc -swift-version 5 -O -target arm64-apple-macos13.0 -D MEDIA_LAUNCHER MediaLauncher/main.swift MediaLaunch.swift -o "$helper/Contents/MacOS/CompasMediaLauncher"
+swiftc -parse-as-library -swift-version 5 -O -target arm64-apple-macos13.0 -D MEDIA_LAUNCHER MediaLauncher/Launcher.swift MediaLaunch.swift -o "$helper/Contents/MacOS/CompasMediaLauncher"
 codesign -fs - --identifier local.julian.compasmusica.media-launcher "$helper"
 cp Info.plist "$app/Contents/"
 cp motor.sh LICENSE "$app/Contents/Resources/"
 cp "$sdk/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
-swiftc -swift-version 5 -O -target arm64-apple-macos13.0 main.swift Playlists.swift Artwork.swift Spotify.swift Search.swift MediaControls.swift MediaLaunch.swift Updates.swift -F "$sdk" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks -o "$app/Contents/MacOS/Compas"
+swiftc -parse-as-library -swift-version 5 -O -target arm64-apple-macos13.0 main.swift Playlists.swift Artwork.swift Spotify.swift Search.swift MediaControls.swift MediaLaunch.swift Updates.swift -F "$sdk" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks -o "$app/Contents/MacOS/Compas"
 codesign -fs - --identifier local.julian.compasmusica "$app"
 codesign --verify --deep --strict "$app"
