@@ -35,6 +35,7 @@ The app’s menus are in Spanish. The steps below use the labels you’ll see on
 
 | To do this | In Compás |
 | --- | --- |
+| Start a song radio | Choose **Iniciar radio de la canción** below the artwork of the current song, even when paused. |
 | Save a playlist | Copy its Spotify link, then choose **Playlists → Agregar por enlace…** |
 | Play a saved playlist | Open **Playlists** and select a playlist under **Guardadas en Compás**. |
 | Remove a saved playlist | Choose **Playlists → Quitar de Compás**. This only removes the local shortcut. |

@@ -18,6 +18,10 @@ player.changed = {
     controller.menuNeedsUpdate(controller.menu)
     let commands = controller.menu.items.compactMap{$0.representedObject as? String}
     precondition(commands.contains("skip_next") && commands.contains("skip_prev") && commands.contains(player.song.playing ? "pause":"play"))
+    if player.song.trackURI?.hasPrefix("spotify:track:") == true {
+        precondition(controller.radioItem?.isHidden == false && controller.radioItem?.isEnabled == true)
+        print("OK. Radio disponible para la canción actual")
+    }
     let volume = controller.menu.items.first{$0.title.hasPrefix("Volumen")}!.submenu!
     precondition(volume.items.count == 11)
     let lists = controller.menu.items.first{$0.title == "Playlists"}!.submenu!
@@ -35,7 +39,7 @@ player.changed = {
         guard header.cover.image != nil, header.cover.image !== placeholder else {return}
         timer.invalidate()
         print("OK. Portada real descargada y visible en el encabezado del menú")
-        player.unplug()
+        MainActor.assumeIsolated { player.unplug() }
         exit(0)
     }
 }

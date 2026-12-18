@@ -158,21 +158,27 @@ let systemSpy = SystemSpy()
     app.music(start)
     app.desktopApps = { _ in [.current] }
     app.makeProcess = { _, _ in tool("/missing") }
-    app.loadDesktopCover()
+    app.loadDesktopMetadata()
     precondition(app.desktopRequest == nil)
     app.makeProcess = { _, _ in tool("/usr/bin/true") }
-    app.loadDesktopCover()
+    app.loadDesktopMetadata()
     await eventually("missing metadata") { app.desktopRequest == nil }
     app.makeProcess = { _, _ in tool("/bin/sleep", ["10"]) }
-    app.loadDesktopCover()
+    app.loadDesktopMetadata()
     let cancelled = app.desktopRequest!
     app.music(start)
     await eventually("cancelled metadata") { !cancelled.isRunning }
-    app.makeProcess = { _, _ in tool("/usr/bin/printf", ["https://i.scdn.co/image/test\\nTitle\\nBand\\nplaying"])
+    let trackID = "1234567890abcdefghijkl"
+    let track = "spotify:track:" + trackID
+    let station = "spotify:station:track:" + trackID
+    app.makeProcess = { _, _ in
+        tool("/usr/bin/printf", ["\(track)\\nplaying\\nhttps://i.scdn.co/image/test\\nTitle\\nBand"])
     }
     app.menuNeedsUpdate(app.menu)
+    precondition(app.radioItem?.isHidden == true)
     await eventually("desktop cover") { app.desktopRequest == nil }
     precondition(app.desktopSong.name == "Title" && app.desktopSong.playing && app.desktopSong.cover != nil)
+    precondition(app.desktopSong.radioURI == station && app.radioItem?.isHidden == false)
     app.music(
         Notification(
             name: start.name, userInfo: ["Name": "Track", "Artist": "Singer", "Player State": "Playing"]))
@@ -196,6 +202,21 @@ let systemSpy = SystemSpy()
     let uri = "spotify:playlist:1234567890abcdefghijkl"
     app.playPlaylist(Playlist(link: uri, name: "List")!)
     precondition(actions.count == 5 && actions.last!.contains(uri))
+    let radio = app.radioItem!
+    func notifyTrack(_ id: String) {
+        app.music(Notification(name: start.name, userInfo: [
+            "Track ID": id, "Name": "New song", "Artwork URL": "https://i.scdn.co/image/test"
+        ]))
+    }
+    notifyTrack("spotify:episode:" + trackID)
+    precondition(radio.isHidden && app.desktopRequest == nil)
+    notifyTrack(track + "\" & foo")
+    app.select("songRadio")
+    precondition(radio.isHidden && actions.count == 5)
+    notifyTrack(track)
+    precondition(!radio.isHidden && !app.desktopSong.playing)
+    app.menu.performActionForItem(at: app.menu.index(of: radio))
+    precondition(actions.last?.hasSuffix("play track \"\(station)\"") == true)
     let player = app.player
     let socket = FakeSocket()
     player.ws = socket
@@ -211,6 +232,23 @@ let systemSpy = SystemSpy()
     ])
     precondition(player.song.duration == 3 && player.song.position == 1.5)
     precondition(app.library.recent.first?.uri == uri && app.mediaControls.registered)
+    app.menuNeedsUpdate(app.menu)
+    let localRadio = app.radioItem!
+    precondition(localRadio.isHidden)
+    let otherID = "abcdefghijkl1234567890"
+    player.event([
+        "type": "playback_state", "status": "paused", "is_active": true,
+        "item": ["uri": "spotify:track:" + otherID, "decorations": ["identity": ["name": "Other"]]]
+    ])
+    precondition(!localRadio.isHidden && localRadio.title == "Iniciar radio de la canción")
+    app.menu.performActionForItem(at: app.menu.index(of: localRadio))
+    precondition(socket.command["command"] as? String == "play")
+    precondition(socket.command["uri"] as? String == "spotify:station:track:" + otherID)
+    precondition(actions.count == 6)
+    var cleared = player.song
+    cleared.apply(["type": "playback_state"])
+    precondition(cleared.radioURI == nil)
+    print("Song radio, desktop fallback and playback changes OK")
     app.select("shuffle")
     precondition(socket.command["enabled"] as? Bool == true)
     app.select("vol-50")
