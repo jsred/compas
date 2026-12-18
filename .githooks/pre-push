@@ -1,0 +1,29 @@
+#!/bin/zsh
+set -euo pipefail
+
+# Git sends one line per ref. Check each distinct tip once, including annotated tags.
+typeset -A checked
+while read -r local_ref local_oid remote_ref remote_oid; do
+    [[ "$local_ref" == "(delete)" ]] && continue
+    commit=$(git rev-parse --verify "${local_oid}^{commit}")
+    [[ -z "${checked[$commit]:-}" ]] || continue
+    checked[$commit]=1
+    echo "Running local CI for $remote_ref (${commit[1,12]})…"
+
+    # A different branch or uncommitted edits must not change what gets tested.
+    if [[ "$commit" == "$(git rev-parse HEAD)" && -z "$(git status --porcelain --untracked-files=normal)" ]]; then
+        ./ci.sh </dev/null
+    else
+        (
+            snapshot=$(mktemp -d)
+            trap 'rm -rf "$snapshot"' EXIT
+            git archive "$commit" | tar -x -C "$snapshot"
+            mkdir -p "$snapshot/build"
+            for sdk in "$PWD"/build/Sparkle-*(N/); do
+                ln -s "$sdk" "$snapshot/build/"
+            done
+            cd "$snapshot"
+            ./ci.sh </dev/null
+        )
+    fi
+done

@@ -76,6 +76,14 @@ CI requires 100% line, function, and region coverage for every Swift file in the
 
 You can also run `./build.sh` and `./test.sh` separately. The tests use simulated Spotify responses and a temporary library, so you don't need a Spotify account or credentials.
 
+To run CI before every push, enable the Git hook once per clone from the repository root.
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+The hook runs `./ci.sh` once per distinct commit at the tip of a branch or tag being pushed. It skips deletions and blocks the push if any check fails. If you have uncommitted changes or push another branch, it tests a temporary copy of the commit.
+
 For a live playback check, run `./verify-live.sh` with **Compás Mac** active, a track with artwork playing, and at least one playlist saved in Compás.
 
 ## License
