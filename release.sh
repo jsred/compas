@@ -32,8 +32,7 @@ if [[ "$mode" != prepare ]]; then
     exit 1
 }
 fi
-./test.sh
-./build.sh
+./ci.sh
 tmp=$(mktemp -d "$PWD/build/release.XXXXXXXX")
 trap '/bin/rm -rf "$tmp"' EXIT
 archive="Compas-$version-arm64.zip"
