@@ -342,12 +342,22 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
     let menu = NSMenu()
     var menuIsOpen = false
     var bar: NSStatusItem!
-    var desktopSong = Song()
+    var desktopSong = Song(volume: 0)
     weak var nowPlaying: NowPlayingView?
     @MainActor lazy var search = SearchPanel(app: self)
     var shortcutKey = SearchShortcut.defaultKey
     var shortcut: SearchShortcut?
     var desktopRequest: Process?
+    private var pendingVolume: (local: Bool, level: Int)?
+    private var localRestoreVolume: Int?
+    private var desktopRestoreVolume: Int?
+    private var restoreVolume: Int? {
+        get { local ? localRestoreVolume : desktopRestoreVolume }
+        set {
+            if local { localRestoreVolume = newValue }
+            else { desktopRestoreVolume = newValue }
+        }
+    }
     let appUpdates = AppUpdates()
     var updating = false
     var hasKey = false
@@ -402,6 +412,7 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         bar.button?.toolTip = song.name.isEmpty ? "Compás · Spotify" : [song.name,song.artist].filter{!$0.isEmpty}.joined(separator:" — ")
     }
     func updateNowPlaying(_ song: Song) {
+        guard let nowPlaying else { return }
         var display = song
         if player.logged {
             display.shuffle = player.song.shuffle
@@ -410,7 +421,10 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
             display.canRepeat = player.song.canRepeat
             display.contextURI = player.song.contextURI
         }
-        nowPlaying?.update(display)
+        if let pendingVolume, pendingVolume.local == local { display.volume = pendingVolume.level }
+        if display.volume > 0 { restoreVolume = display.volume }
+        nowPlaying.speaker.isEnabled = restoreVolume != nil
+        nowPlaying.update(display)
     }
     func icon(_ name:String, _ label:String) -> NSImage? {
         let image = NSImage(systemSymbolName:name,accessibilityDescription:label)
@@ -439,7 +453,7 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
                 try
                     set artworkURL to artwork url of song
                 end try
-                return (player state as text) & linefeed & artworkURL & linefeed & (name of song) & linefeed & (artist of song) & linefeed & (shuffling as text) & linefeed & (repeating as text)
+                return (player state as text) & linefeed & artworkURL & linefeed & (name of song) & linefeed & (artist of song) & linefeed & (shuffling as text) & linefeed & (repeating as text) & linefeed & (sound volume as text)
             end tell
         end if
         """])
@@ -461,6 +475,9 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
                     self.desktopSong.shuffle = parts[4] == "true"
                     self.desktopSong.repeatMode = parts[5] == "true" ? .context : .off
                 }
+                if parts.count >= 7, let level = Int(parts[6]) {
+                    self.desktopSong.volume = min(100, max(0, level))
+                }
                 self.updateNowPlaying(self.desktopSong)
             }
         }
@@ -475,24 +492,27 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         let usingLocal = local
         let running = desktopRunning
         let song = usingLocal ? player.song : desktopSong
-        if usingLocal ? !song.name.isEmpty : running {
+        if usingLocal || running {
             let header = NowPlayingView()
             for (button, action) in [(header.shuffle, #selector(toggleShuffle)),
                                      (header.previous, #selector(previousTrack)),
                                      (header.playPause, #selector(togglePlayback)),
                                      (header.next, #selector(nextTrack)),
-                                     (header.repeatButton, #selector(toggleRepeat))] {
+                                     (header.repeatButton, #selector(toggleRepeat)),
+                                     (header.speaker, #selector(toggleMute))] {
                 button.target = self
                 button.action = action
             }
+            header.volume.target = self
+            header.volume.action = #selector(changeVolume(_:))
             nowPlaying = header
-            let headerItem = add(song.name)
+            let headerItem = add(song.name.isEmpty ? "Compás" : song.name)
             headerItem.isEnabled = true
             headerItem.view = header
             updateNowPlaying(song)
-            if !usingLocal { loadDesktopMetadata(force: !player.logged) }
+            if !usingLocal { loadDesktopMetadata(force: true) }
             menu.addItem(.separator())
-        } else { add(usingLocal ? "Compás Mac" : "Compás") }
+        } else { add("Compás") }
         let find = add("Buscar en Spotify…", "magnifyingglass", "search")
         if shortcut != nil {
             find.keyEquivalent = "f"
@@ -503,27 +523,9 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
             add("Escuchar en esta Mac","hifispeaker","activate")
         }
         playlistMenu()
-        if usingLocal || running {
-            if !usingLocal {add("Controlando Spotify de escritorio")}
-            menu.addItem(.separator())
-            if usingLocal && song.name.isEmpty {
-                add("Reproducir", "play.fill", "play")
-                add("Anterior", "backward.fill", "skip_prev")
-                add("Siguiente", "forward.fill", "skip_next")
-                menu.addItem(.separator())
-            }
-            let volume = NSMenu()
-            volume.autoenablesItems = false
-            let label = usingLocal ? "Volumen · \(song.volume) %" : "Volumen"
-            let parent = add(label,"speaker.wave.2.fill")
-            parent.isEnabled = true
-            parent.submenu = volume
-            for level in stride(from:100,through:0,by:-10) {
-                let item = add(level == 0 ? "Silenciar" : "\(level) %","","\(usingLocal ? "vol" : "deskvol")-\(level)",to:volume)
-                if usingLocal && song.volume == level {item.state = .on}
-            }
-        } else if !hasKey {
-            add("Abrir Spotify","arrow.up.right.square","open")
+        if !usingLocal {
+            if running { add("Controlando Spotify de escritorio") }
+            else if !hasKey { add("Abrir Spotify","arrow.up.right.square","open") }
         }
         menu.addItem(.separator())
         if !hasKey { add("Conectar Soloist…","key","key") }
@@ -585,6 +587,41 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
 
     @objc func nextTrack() {
         if local { player.send("skip_next") } else { desktop("next track") }
+    }
+
+    @objc func toggleMute() {
+        guard let slider = nowPlaying?.volume, let restoreVolume else { return }
+        slider.integerValue = slider.integerValue > 0 ? 0 : restoreVolume
+        changeVolume(slider)
+    }
+
+    @objc func changeVolume(_ slider: NSSlider) {
+        let level = Int(slider.doubleValue.rounded())
+        if level > 0 {
+            restoreVolume = level
+            nowPlaying?.speaker.isEnabled = true
+        }
+        nowPlaying?.showVolume(level)
+        // Agrupar eventos del arrastre sin perder el último valor al cerrar el menú.
+        if pendingVolume == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                self?.applyVolume()
+            }
+        }
+        pendingVolume = (local, level)
+    }
+
+    private func applyVolume() {
+        let change = pendingVolume
+        pendingVolume = nil
+        guard let change, change.local == local else { return }
+        if change.local {
+            player.song.volume = change.level
+            player.send("set_volume", ["volume": change.level])
+        } else {
+            desktopSong.volume = change.level
+            desktop("set sound volume to \(change.level)")
+        }
     }
 
     @objc func toggleShuffle() {
@@ -657,11 +694,8 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
             }
         case "restart": if let key = Vault.read() {player.start(key)} else {setup()}
         case "update": update()
-        case "activate","play","skip_next","skip_prev": player.send(action)
-        default:
-            guard let level = Int(action.split(separator:"-").last ?? ""), (0...100).contains(level) else {return}
-            if action.hasPrefix("deskvol-") {desktop("set sound volume to \(level)")}
-            if action.hasPrefix("vol-") {player.send("set_volume",["volume":level])}
+        case "activate": player.send(action)
+        default: break
         }
     }
 }

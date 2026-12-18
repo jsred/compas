@@ -32,6 +32,7 @@ The app’s menus are in Spanish. The steps below use the labels you’ll see on
 | To do this | In Compás |
 | --- | --- |
 | Control playback | Use the three center buttons below the artwork to go back, pause or resume, and skip ahead. |
+| Adjust volume | Drag the slider below the playback buttons. Click the speaker to mute or restore the volume. |
 | Toggle shuffle | Click the crossed arrows on the left. |
 | Change repeat mode | Click the looping arrows on the right to cycle through repeat all, repeat one, and off. Without Soloist, the desktop app supports repeat on or off. |
 | Save a playlist | Copy its Spotify link, then choose **Playlists → Agregar por enlace…** |

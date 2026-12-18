@@ -22,8 +22,9 @@ player.changed = {
         precondition(button.target === controller && button.action != nil && button.image != nil && button.isEnabled)
     }
     precondition(!controller.menu.items.contains { $0.representedObject as? String == "songRadio" })
-    let volume = controller.menu.items.first{$0.title.hasPrefix("Volumen")}!.submenu!
-    precondition(volume.items.count == 11)
+    precondition(header.volume.target === controller && header.volume.action != nil)
+    precondition(header.volume.integerValue == player.song.volume)
+    precondition(!controller.menu.items.contains { $0.title.hasPrefix("Volumen") })
     let lists = controller.menu.items.first{$0.title == "Playlists"}!.submenu!
     precondition(!controller.library.error && !controller.library.saved.isEmpty)
     if let selected = player.song.playlist,controller.library.saved.contains(where:{$0.id == selected.id}) {

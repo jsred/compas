@@ -28,8 +28,10 @@ import MediaPlayer
     }
     print("Actualizaciones manuales y verificación de firmas OK")
     player.event(["type": "auth_state", "logged_in": true, "is_active": true])
-    precondition(entries().contains("Reproducir") && controller.nowPlaying == nil)
-    controller.select("play")
+    _ = entries()
+    precondition(controller.nowPlaying?.playPause.title == "Reproducir")
+    precondition(controller.nowPlaying?.volume.integerValue == player.song.volume)
+    controller.nowPlaying!.playPause.performClick(nil)
     precondition(socket.command["command"] as? String == "play")
     player.event([
         "type": "playback_state", "status": "playing", "volume": 60, "is_active": true,
@@ -84,11 +86,13 @@ import MediaPlayer
     precondition(header.title.stringValue == "Prueba" && header.artist.stringValue == "Artista")
     precondition(header.status.stringValue == "Reproduciendo")
     precondition(controls.allSatisfy { !["Pausar", "Anterior", "Siguiente"].contains($0) })
-    for label in ["Buscar en Spotify…", "Volumen · 60 %"] {
-        precondition(controls.contains(label))
-    }
-    precondition(
-        controller.menu.items.first(where: { $0.title.hasPrefix("Volumen") })?.submenu?.items.count == 11)
+    precondition(controls.contains("Buscar en Spotify…") && !controls.contains { $0.hasPrefix("Volumen") })
+    precondition(header.volume.minValue == 0 && header.volume.maxValue == 100 && header.volume.isContinuous)
+    precondition(header.volume.integerValue == 60 && header.percentage.stringValue == "60 %")
+    precondition(header.volume.accessibilityLabel() == "Volumen" && header.speaker.title == "Silenciar")
+    precondition(header.volume.frame.maxY < header.playPause.frame.minY)
+    precondition(header.volume.frame.minX > header.speaker.frame.maxX)
+    precondition(header.volume.frame.maxX < header.percentage.frame.minX)
     precondition(header.shuffle.state == .off && header.repeatButton.state == .off)
     player.event([
         "type": "playback_state", "status": "paused", "options": ["shuffle": true],

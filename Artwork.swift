@@ -78,7 +78,7 @@ final class CoverView: NSImageView {
 }
 
 final class NowPlayingView: NSView {
-    let cover = CoverView(frame: NSRect(x: 16, y: 62, width: 80, height: 80))
+    let cover = CoverView(frame: NSRect(x: 16, y: 96, width: 80, height: 80))
     let title = NSTextField(labelWithString: "")
     let artist = NSTextField(labelWithString: "")
     let status = NSTextField(labelWithString: "")
@@ -87,17 +87,20 @@ final class NowPlayingView: NSView {
     let playPause = NSButton()
     let next = NSButton()
     let repeatButton = NSButton()
+    let speaker = NSButton()
+    let volume = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
+    let percentage = NSTextField(labelWithString: "")
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 154))
+        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 188))
         cover.wantsLayer = true
         cover.layer?.cornerRadius = 10
         cover.layer?.cornerCurve = .continuous
         cover.layer?.masksToBounds = true
         cover.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
         addSubview(cover)
-        for (field, y, size, weight) in [(status, 120, 11, NSFont.Weight.medium),
-                                         (title, 95, 15, .semibold), (artist, 74, 13, .regular)] {
+        for (field, y, size, weight) in [(status, 154, 11, NSFont.Weight.medium),
+                                         (title, 129, 15, .semibold), (artist, 108, 13, .regular)] {
             field.frame = NSRect(x: 110, y: y, width: 194, height: 20)
             field.autoresizingMask = .width
             field.font = .systemFont(ofSize: CGFloat(size), weight: weight)
@@ -117,13 +120,29 @@ final class NowPlayingView: NSView {
         configure(previous, "backward.fill", "Anterior", 17)
         configure(next, "forward.fill", "Siguiente", 17)
         configure(shuffle, "shuffle", "Aleatorio", 15)
+
+        speaker.frame = NSRect(x: 14, y: 6, width: 36, height: 32)
+        speaker.isBordered = false
+        speaker.contentTintColor = .secondaryLabelColor
+        addSubview(speaker)
+        volume.frame = NSRect(x: 52, y: 10, width: 200, height: 24)
+        volume.autoresizingMask = .width
+        volume.isContinuous = true
+        volume.setAccessibilityLabel("Volumen")
+        addSubview(volume)
+        percentage.frame = NSRect(x: 256, y: 13, width: 44, height: 18)
+        percentage.autoresizingMask = .minXMargin
+        percentage.alignment = .right
+        percentage.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        percentage.textColor = .secondaryLabelColor
+        addSubview(percentage)
     }
 
     override func layout() {
         super.layout()
         let step = (bounds.width - 80) / 4
         for (index, button) in [shuffle, previous, playPause, next, repeatButton].enumerated() {
-            button.frame = NSRect(x: 16 + CGFloat(index) * step, y: 4, width: 48, height: 48)
+            button.frame = NSRect(x: 16 + CGFloat(index) * step, y: 38, width: 48, height: 48)
         }
     }
 
@@ -138,7 +157,16 @@ final class NowPlayingView: NSView {
 
     required init?(coder: NSCoder) { return nil }
 
+    func showVolume(_ level: Int) {
+        volume.integerValue = level
+        percentage.stringValue = "\(level) %"
+        volume.setAccessibilityValueDescription(percentage.stringValue)
+        let symbol = level == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill"
+        configure(speaker, symbol, level == 0 ? "Restaurar volumen" : "Silenciar", 13)
+    }
+
     func update(_ song: Song) {
+        if !volume.isHighlighted { showVolume(song.volume) }
         title.stringValue = song.name.isEmpty ? "Compás" : song.name
         artist.stringValue = song.artist
         status.stringValue = song.name.isEmpty ? "Spotify" : (song.playing ? "Reproduciendo" : "En pausa")

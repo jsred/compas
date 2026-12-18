@@ -200,15 +200,29 @@ let systemSpy = SystemSpy()
         button.performClick(nil)
         precondition(actions.last?.hasSuffix(action) == true)
     }
-    app.select("deskvol-40")
+    func dragVolume(_ header: NowPlayingView, to value: Double) {
+        let slider = header.volume
+        slider.doubleValue = value
+        precondition(slider.sendAction(slider.action, to: slider.target))
+    }
+    precondition(!desktopHeader.speaker.isEnabled)
+    dragVolume(desktopHeader, to: 42.8)
+    precondition(desktopHeader.speaker.isEnabled)
+    await eventually("desktop volume") { actions.last?.hasSuffix("set sound volume to 43") == true }
+    desktopHeader.speaker.performClick(nil)
+    await eventually("desktop mute") { actions.last?.hasSuffix("set sound volume to 0") == true }
+    desktopHeader.speaker.performClick(nil)
+    await eventually("desktop restore") { actions.last?.hasSuffix("set sound volume to 43") == true }
+    precondition(desktopHeader.percentage.stringValue == "43 %")
     app.makeProcess = { _, _ in
         tool(
-            "/usr/bin/printf", ["playing\\nhttps://i.scdn.co/image/test\\nTitle\\nBand\\ntrue\\ntrue"])
+            "/usr/bin/printf", ["playing\\nhttps://i.scdn.co/image/test\\nTitle\\nBand\\ntrue\\ntrue\\n72\\n"])
     }
     desktopHeader.shuffle.performClick(nil)
     await eventually("desktop shuffle") { app.desktopRequest == nil }
     precondition(actions.last?.contains("set shuffling") == true && desktopHeader.shuffle.state == .on)
     precondition(desktopHeader.repeatButton.title == "Repetir todo")
+    precondition(desktopHeader.volume.integerValue == 72 && app.desktopSong.volume == 72)
     app.makeProcess = { _, _ in
         tool(
             "/usr/bin/printf", ["playing\\nhttps://i.scdn.co/image/test\\nTitle\\nBand\\ntrue\\nfalse"]
@@ -217,10 +231,10 @@ let systemSpy = SystemSpy()
     desktopHeader.repeatButton.performClick(nil)
     await eventually("desktop repeat") { app.desktopRequest == nil }
     precondition(actions.last?.contains("set repeating") == true && desktopHeader.repeatButton.state == .off)
-    actions.removeLast(2)
+    actions.removeAll()
     let uri = "spotify:playlist:1234567890abcdefghijkl"
     app.playPlaylist(Playlist(link: uri, name: "List")!)
-    precondition(actions.count == 5 && actions.last!.contains(uri))
+    precondition(actions.count == 1 && actions.last!.contains(uri))
     app.music(Notification(name: start.name, userInfo: [
         "Name": "New song", "Artwork URL": "https://i.scdn.co/image/test",
     ]))
@@ -232,6 +246,8 @@ let systemSpy = SystemSpy()
     precondition(!app.local)
     app.menuNeedsUpdate(app.menu)
     precondition(app.menu.items.contains { $0.title == "Escuchar en esta Mac" })
+    app.select("activate")
+    precondition(socket.command["command"] as? String == "activate")
     player.event(["type": "playback_state", "item": JSON()])
     player.event([
         "type": "playback_state", "is_active": true, "status": "playing",
@@ -248,13 +264,27 @@ let systemSpy = SystemSpy()
     ])
     precondition(app.nowPlaying?.title.stringValue == "Other" && app.nowPlaying?.playPause.title == "Reproducir")
     precondition(!app.menu.items.contains { $0.representedObject as? String == "songRadio" })
-    precondition(actions.count == 5)
+    precondition(actions.count == 1)
     app.nowPlaying!.shuffle.performClick(nil)
     precondition(socket.command["enabled"] as? Bool == true)
-    app.select("vol-50")
-    app.select("vol-101")
     app.select("")
-    precondition(socket.command["volume"] as? Int == 50)
+    let header = app.nowPlaying!
+    let count = socket.commands.count
+    for value in [0.0, 100.0, 58.7] { dragVolume(header, to: value) }
+    app.refresh()
+    precondition(header.percentage.stringValue == "59 %")
+    await eventually("local volume") { socket.command["volume"] as? Int == 59 }
+    precondition(socket.command["command"] as? String == "set_volume" && socket.commands.count == count + 1)
+    header.speaker.performClick(nil)
+    await eventually("local mute") { socket.command["volume"] as? Int == 0 }
+    precondition(header.speaker.title == "Restaurar volumen" && header.volume.integerValue == 0)
+    header.speaker.performClick(nil)
+    await eventually("local restore") { socket.command["volume"] as? Int == 59 }
+    player.event([
+        "type": "playback_state", "volume": 100,
+        "item": ["decorations": ["identity": ["name": "Other"]]],
+    ])
+    precondition(header.volume.integerValue == 100 && header.percentage.stringValue == "100 %")
     let next = app.mediaControls.handler(for: .next)
     let status = await Task.detached { next(nil) }.value
     precondition(status == .success && socket.command["command"] as? String == "skip_next")
@@ -263,6 +293,17 @@ let systemSpy = SystemSpy()
     let unavailable = await Task.detached { stale(nil) }.value
     precondition(unavailable == .noActionableNowPlayingItem && stale(nil) == .noActionableNowPlayingItem)
     modeTests(app, socket)
+
+    // A delayed slider action must never change the other player's volume.
+    let sent = socket.commands.count
+    let scripts = actions.count
+    dragVolume(header, to: 24)
+    app.menuDidClose(app.menu)
+    app.toggleMute()
+    player.song.active = false
+    try await Task.sleep(nanoseconds: 130_000_000)
+    precondition(socket.commands.count == sent && actions.count == scripts)
+    player.song.active = true
     try await updateTests(app)
     app.select("quit")
     precondition(systemSpy.terminated)
