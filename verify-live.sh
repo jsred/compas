@@ -10,8 +10,9 @@ app.setActivationPolicy(.prohibited)
 let controller = MenuApp()
 let player = controller.player
 controller.library = PlaylistStore(file:root.appendingPathComponent("playlists.json"))
+var checking = false
 player.changed = {
-    guard player.logged, player.song.active, !player.song.name.isEmpty else {return}
+    guard !checking, player.logged, player.song.active, !player.song.name.isEmpty else {return}
     controller.menuNeedsUpdate(controller.menu)
     let commands = controller.menu.items.compactMap{$0.representedObject as? String}
     precondition(commands.contains("skip_next") && commands.contains("skip_prev") && commands.contains(player.song.playing ? "pause":"play"))
@@ -24,12 +25,22 @@ player.changed = {
     }
     print("Listas disponibles:",controller.library.all.count)
     print("OK. Metadatos reales de Spotify y comandos del menú. Volumen \(player.song.volume) %, reproduciendo \(player.song.playing)")
-    player.unplug()
-    exit(0)
+    checking = true
+    guard let header = controller.nowPlaying, let url = player.song.cover else {fatalError("Sin portada")}
+    precondition(header.cover.source == url && header.title.stringValue == player.song.name)
+    let placeholder = header.cover.image
+    Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in
+        guard header.cover.image != nil, header.cover.image !== placeholder else {return}
+        timer.invalidate()
+        print("OK. Portada real descargada y visible en el encabezado del menú")
+        player.unplug()
+        exit(0)
+    }
 }
 precondition(player.attach())
-DispatchQueue.main.asyncAfter(deadline:.now()+5){exit(1)}
+DispatchQueue.main.asyncAfter(deadline:.now()+12){exit(1)}
 RunLoop.main.run()
 SWIFT
-swiftc -swift-version 5 -target arm64-apple-macos13.0 "$tmp/main.swift" Playlists.swift -o "$tmp/test"
+sdk=$(./sparkle.sh)
+swiftc -swift-version 5 -target arm64-apple-macos13.0 "$tmp/main.swift" Playlists.swift Artwork.swift Spotify.swift Search.swift MediaControls.swift MediaLaunch.swift Updates.swift -F "$sdk" -framework Sparkle -Xlinker -rpath -Xlinker "$sdk" -o "$tmp/test"
 "$tmp/test"

@@ -14,14 +14,22 @@ enum Vault {
     static let match: JSON = [kSecClass as String:kSecClassGenericPassword,
                               kSecAttrService as String:"local.julian.compasmusica",
                               kSecAttrAccount as String:"Spotify Soloist"]
-    static func read() -> Data? {
+    static func remove(account: String) {
         var query = match
+        query[kSecAttrAccount as String] = account
+        SecItemDelete(query as CFDictionary)
+    }
+    static func read(account: String = "Spotify Soloist") -> Data? {
+        var query = match
+        query[kSecAttrAccount as String] = account
         query[kSecReturnData as String] = true
         var value: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess else { return nil }
         return value as? Data
     }
-    static func store(_ data: Data) -> Bool {
+    static func store(_ data: Data, account: String = "Spotify Soloist") -> Bool {
+        var match = Self.match
+        match[kSecAttrAccount as String] = account
         guard let text = String(data:data,encoding:.utf8)?.trimmingCharacters(in:.whitespacesAndNewlines),
               !text.isEmpty, text.utf8.count < 8192, !text.contains(where: {$0.isWhitespace}) else {return false}
         let fields = [kSecValueData as String: Data(text.utf8)]
@@ -36,6 +44,9 @@ enum Vault {
 struct Song {
     var name = ""
     var artist = ""
+    var cover: URL?
+    var duration: TimeInterval?
+    var position: TimeInterval?
     var playing = false
     var volume = 40
     var shuffle = false
@@ -47,13 +58,25 @@ struct Song {
         if let number = obj["volume"] as? Int { volume = max(0,min(100,number)) }
         if let enabled = (obj["options"] as? JSON)?["shuffle"] as? Bool {shuffle = enabled}
         if let current = obj["is_active"] as? Bool {active = current}
+        if obj["type"] as? String == "playback_state" {
+            let timing = obj["position"] as? JSON
+            position = (timing?["position_ms"] as? Double).map { $0 / 1000 }
+            duration = nil
+        }
         if let item = obj["item"] as? JSON {
             let dec = item["decorations"] as? JSON ?? [:]
+            let playback = dec["playback"] as? JSON
+            duration = (playback?["duration_ms"] as? Double).map { $0 / 1000 }
+            cover = CoverView.soloist(dec)
             name = (dec["identity"] as? JSON)?["name"] as? String ?? ""
             artist = (dec["creators"] as? [JSON] ?? []).compactMap { creator -> String? in
                 let decoration = (creator["entity"] as? JSON)?["decorations"] as? JSON
                 return (decoration?["identity"] as? JSON)?["name"] as? String
             }.joined(separator:", ")
+        } else if obj["type"] as? String == "playback_state" {
+            name = ""
+            artist = ""
+            cover = nil
         }
     }
 }
@@ -256,10 +279,17 @@ final class Player {
 
 final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let player = Player()
+    lazy var mediaControls = MediaControls(player: player)
     var library = PlaylistStore()
     let menu = NSMenu()
+    var menuIsOpen = false
     var bar: NSStatusItem!
     var desktopSong = Song()
+    weak var nowPlaying: NowPlayingView?
+    @MainActor lazy var search = SearchPanel(app: self)
+    var shortcut: SearchShortcut?
+    var desktopRequest: Process?
+    let appUpdates = AppUpdates()
     var updating = false
     var hasKey = false
     var desktopRunning:Bool { !NSRunningApplication.runningApplications(withBundleIdentifier:desktopID).isEmpty }
@@ -270,8 +300,14 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bar.button?.image = icon("music.note","Compás")
         bar.button?.setAccessibilityLabel("Compás")
         bar.menu = menu
+        shortcut = SearchShortcut { [weak self] in self?.search.show() }
         menu.delegate = self
         menu.autoenablesItems = false
+        setupMediaLaunch()
+        if UserDefaults.standard.bool(forKey: "restoreMediaLauncher") {
+            UserDefaults.standard.removeObject(forKey: "restoreMediaLauncher")
+            if [.notRegistered, .notFound].contains(MediaLaunch.service.status) { toggleMediaLaunch() }
+        }
         player.changed = { [weak self] in self?.refresh() }
         DistributedNotificationCenter.default().addObserver(self, selector:#selector(music(_:)),name:Notification.Name("com.spotify.client.PlaybackStateChanged"),object:nil)
         if player.attach() {
@@ -283,18 +319,27 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
     }
     func applicationWillTerminate(_ note:Notification) {
-        player.stop()
+        mediaControls.stop()
+        if appUpdates.relaunching { player.unplug() } else { player.stop() }
     }
     @objc func music(_ note:Notification) {
         let info = note.userInfo ?? [:]
+        if let desktopRequest, desktopRequest.isRunning { desktopRequest.terminate() }
+        desktopRequest = nil
+        desktopSong.cover = CoverView.url(info["Artwork URL"])
         desktopSong.name = info["Name"] as? String ?? ""
         desktopSong.artist = info["Artist"] as? String ?? ""
         desktopSong.playing = info["Player State"] as? String == "Playing"
         refresh()
     }
     func refresh() {
+        let wasRegistered = mediaControls.registered
+        mediaControls.update()
+        if wasRegistered != mediaControls.registered { publishMediaState() }
         if player.logged, player.song.active, let list = player.song.playlist {library.observe(list)}
         let song = local ? player.song : desktopSong
+        nowPlaying?.update(song)
+        if nowPlaying != nil && !local { loadDesktopCover() }
         bar.button?.toolTip = song.name.isEmpty ? "Compás · Spotify" : [song.name,song.artist].filter{!$0.isEmpty}.joined(separator:" — ")
     }
     func icon(_ name:String, _ label:String) -> NSImage? {
@@ -312,17 +357,56 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         (parent ?? menu).addItem(item)
         return item
     }
+    // Spotify de escritorio no siempre incluye la carátula en sus notificaciones.
+    func loadDesktopCover() {
+        guard desktopRunning, desktopSong.cover == nil, desktopRequest == nil else { return }
+        let p = process(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", """
+        if application id "com.spotify.client" is running then
+            tell application id "com.spotify.client"
+                return (artwork url of current track) & linefeed & (name of current track) & linefeed & (artist of current track) & linefeed & (player state as text)
+            end tell
+        end if
+        """])
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        desktopRequest = p
+        p.terminationHandler = { [weak self] proc in
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let parts = String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+            DispatchQueue.main.async {
+                guard let self, self.desktopRequest === proc else { return }
+                self.desktopRequest = nil
+                guard parts.count >= 4, !self.local else { return }
+                self.desktopSong.cover = CoverView.url(parts[0])
+                self.desktopSong.name = parts[1]
+                self.desktopSong.artist = parts[2]
+                self.desktopSong.playing = parts[3] == "playing"
+                self.nowPlaying?.update(self.desktopSong)
+            }
+        }
+        do { try p.run() } catch { desktopRequest = nil }
+    }
+    func menuWillOpen(_ menu: NSMenu) { menuIsOpen = true }
+    func menuDidClose(_ menu: NSMenu) { menuIsOpen = false; nowPlaying = nil }
     func menuNeedsUpdate(_ source:NSMenu) {
         guard source === menu else {return}
         menu.removeAllItems()
         let usingLocal = local
         let running = desktopRunning
         let song = usingLocal ? player.song : desktopSong
-        func short(_ s:String) -> String { s.count > 44 ? String(s.prefix(43)) + "…" : s }
-        let name = (usingLocal || running) && !song.name.isEmpty ? short(song.name) : (usingLocal ? "Compás Mac" : "Compás")
-        let heading = add(name)
-        heading.attributedTitle = NSAttributedString(string:name,attributes:[.font:NSFont.boldSystemFont(ofSize:14),.foregroundColor:NSColor.labelColor])
-        if !song.artist.isEmpty && (usingLocal || running) {add(short(song.artist))}
+        if usingLocal ? !song.name.isEmpty : running {
+            let header = NowPlayingView()
+            nowPlaying = header
+            header.update(song)
+            add(song.name).view = header
+            if !usingLocal { loadDesktopCover() }
+            menu.addItem(.separator())
+        } else { add(usingLocal ? "Compás Mac" : "Compás") }
+        let find = add("Buscar en Spotify…", "magnifyingglass", "search")
+        if shortcut != nil {
+            find.keyEquivalent = "f"
+            find.keyEquivalentModifierMask = [.control, .option]
+        }
         if !player.message.isEmpty { add(player.message) }
         if player.logged && !player.song.active {
             add("Escuchar en esta Mac","hifispeaker","activate")
@@ -362,10 +446,23 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let parent = add("Opciones","gearshape")
         parent.isEnabled = true
         parent.submenu = options
+        let state = MediaLaunch.service.status
+        let launcher = add(state == .requiresApproval ? "Autorizar teclas multimedia…" : "Abrir Compás con teclas multimedia",
+                           "keyboard", "mediaLaunch", to: options)
+        launcher.state = state == .enabled ? .on : .off
+        launcher.toolTip = "Mantener un auxiliar al iniciar sesión para abrir el menú cuando no hay reproducción."
         if hasKey { add("Cambiar clave…","key","key",to:options) }
         add("Obtener clave de Soloist…","arrow.up.right","dashboard",to:options)
         if hasKey {add("Reiniciar Soloist","arrow.clockwise","restart",to:options)}
-        add(updating ? "Actualizando…" : "Actualizar Soloist","arrow.down.circle",updating ? "" : "update",to:options)
+        add(updating ? "Actualizando Soloist…" : (fm.isExecutableFile(atPath: binary.path) ? "Actualizar Soloist" : "Instalar Soloist"),"arrow.down.circle",updating ? "" : "update",to:options)
+        options.addItem(.separator())
+        add("Compás " + AppUpdates.version, to: options)
+        let busy = updating || appUpdates.checking
+        add(appUpdates.checking ? "Buscando actualizaciones…" : "Buscar actualizaciones…",
+            "arrow.triangle.2.circlepath", busy ? "" : "checkUpdates", to: options)
+        if let version = appUpdates.available {
+            add("Actualizar a Compás " + version + "…", "arrow.down.app", busy ? "" : "checkUpdates", to: options)
+        }
         add("Salir de Compás","power","quit").keyEquivalent = "q"
     }
     func alert(_ title:String,_ text:String) {
@@ -415,7 +512,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         do {try p.run()} catch {updating = false; alert("No se pudo actualizar Soloist",error.localizedDescription)}
     }
-    @objc func handle(_ item:NSMenuItem) {
+    @MainActor @objc func handle(_ item:NSMenuItem) {
         guard let action = item.representedObject as? String else {return}
         if action.hasPrefix("playlist:"), let list = library.all.first(where:{$0.id == String(action.dropFirst("playlist:".count))}) {
             playPlaylist(list)
@@ -426,6 +523,9 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         switch action {
+        case "checkUpdates": appUpdates.check(from: self)
+        case "mediaLaunch": toggleMediaLaunch()
+        case "search": search.show()
         case "addPlaylist": addByLink()
         case "saveCurrent": if let list = player.song.playlist {library.save(list)}
         case "quit": NSApp.terminate(nil)
@@ -451,6 +551,18 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 umask(0o077)
+if CommandLine.arguments.contains("--unregister-media-launch") {
+    do { try MediaLaunch.service.unregister(); exit(0) }
+    catch { print(error as NSError); exit(1) }
+}
+if CommandLine.arguments.contains("--enable-media-launch") {
+    if [.notRegistered, .notFound].contains(MediaLaunch.service.status) {
+        do { try MediaLaunch.service.register() }
+        catch { print(error as NSError); exit(1) }
+    }
+    print("Media launcher:", MediaLaunch.service.status.rawValue)
+    exit(MediaLaunch.service.status == .enabled ? 0 : 1)
+}
 if CommandLine.arguments.contains("--import-key") {
     let key = FileHandle.standardInput.readDataToEndOfFile()
     exit(Vault.store(key) && Vault.read() != nil ? 0 : 1)
