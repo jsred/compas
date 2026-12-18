@@ -47,6 +47,10 @@ enum Vault {
     }
 }
 
+enum RepeatMode: String {
+    case off, context, track
+}
+
 struct Song {
     var name = ""
     var artist = ""
@@ -57,6 +61,12 @@ struct Song {
         else { return nil }
         return "spotify:station:track:" + trackURI.suffix(22)
     }
+    var artistURI: String?
+    var contextURI: String?
+    var idle = false
+    var canShuffle = true
+    var canRepeat = true
+    var repeatMode = RepeatMode.off
     var cover: URL?
     var duration: TimeInterval?
     var position: TimeInterval?
@@ -66,10 +76,20 @@ struct Song {
     var active = false
     var playlist: Playlist?
     mutating func apply(_ obj: JSON) {
-        if obj["context"] != nil || obj["type"] as? String == "playback_state" { playlist = (obj["context"] as? JSON).flatMap(Playlist.init(context:)) }
-        if let status = obj["status"] as? String { playing = status == "playing" }
+        if obj["context"] != nil || obj["type"] as? String == "playback_state" {
+            let context = obj["context"] as? JSON
+            contextURI = context?["uri"] as? String
+            playlist = context.flatMap(Playlist.init(context:))
+        }
+        if let status = obj["status"] as? String { playing = status == "playing"; idle = status == "idle" }
         if let number = obj["volume"] as? Int { volume = max(0,min(100,number)) }
-        if let enabled = (obj["options"] as? JSON)?["shuffle"] as? Bool {shuffle = enabled}
+        let options = obj["options"] as? JSON
+        if let enabled = options?["shuffle"] as? Bool { shuffle = enabled }
+        if let value = options?["repeat"] as? String, let mode = RepeatMode(rawValue: value) { repeatMode = mode }
+        if let actions = obj["available_actions"] as? JSON {
+            canShuffle = actions["shuffle"] != nil
+            canRepeat = actions["set_repeat"] != nil
+        }
         if let current = obj["is_active"] as? Bool {active = current}
         if obj["type"] as? String == "playback_state" {
             let timing = obj["position"] as? JSON
@@ -83,12 +103,15 @@ struct Song {
             duration = (playback?["duration_ms"] as? Double).map { $0 / 1000 }
             cover = CoverView.soloist(dec)
             name = (dec["identity"] as? JSON)?["name"] as? String ?? ""
-            artist = (dec["creators"] as? [JSON] ?? []).compactMap { creator -> String? in
+            let creators = dec["creators"] as? [JSON] ?? []
+            artistURI = (creators.first?["entity"] as? JSON)?["uri"] as? String
+            artist = creators.compactMap { creator -> String? in
                 let decoration = (creator["entity"] as? JSON)?["decorations"] as? JSON
                 return (decoration?["identity"] as? JSON)?["name"] as? String
             }.joined(separator:", ")
         } else if obj["type"] as? String == "playback_state" {
             trackURI = nil
+            artistURI = nil
             name = ""
             artist = ""
             cover = nil
@@ -211,6 +234,7 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         DispatchQueue.main.asyncAfter(deadline:.now()+0.1) { self.waitForExit(key,attempt+1) }
     }
     func unplug() {
+        pendingRadio = nil
         let current = ws
         ws = nil
         current?.cancel(with:.goingAway,reason:nil)
@@ -278,11 +302,16 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         case "auth_state":
             logged = obj["logged_in"] as? Bool == true
             message = logged ? "" : "En Spotify, elegí «Compás Mac» en Dispositivos"
-            if logged { song.apply(obj); send("get_state") } else {song = Song()}
+            if logged { song.apply(obj); send("get_state") } else { pendingRadio = nil; song = Song() }
         case "playback_state":
             song.apply(obj)
+            if let request = pendingRadio, song.contextURI == request.station && song.playing {
+                pendingRadio = nil
+            }
             message = ""
-        case "context_changed","playback_changed","volume_changed","track_changed","options_changed","active_changed":
+        case "options_changed":
+            song.apply(obj)
+        case "context_changed","playback_changed","volume_changed","track_changed","active_changed":
             if logged {send("get_state")}
             return
         case "error": message = "Spotify no pudo ejecutar la acción"
@@ -290,7 +319,67 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         }
         changed()
     }
+    private final class RadioRequest {
+        let station: String
+        let track: String
+        let fallback: String?
+
+        init(station: String, track: String, fallback: String?) {
+            self.station = station
+            self.track = track
+            self.fallback = fallback
+        }
+    }
+    private var pendingRadio: RadioRequest?
+    var startingRadio: Bool { pendingRadio != nil }
+
+    func startRadio(from seed: Song) {
+        guard logged, let station = seed.radioURI, let track = seed.trackURI else { return }
+        let artist = song.trackURI == track ? song.artistURI : seed.artistURI
+        var fallback: String?
+        if let artist, artist.range(of: #"\Aspotify:artist:[A-Za-z0-9]{22}\z"#, options: .regularExpression) != nil {
+            fallback = "spotify:station:artist:" + artist.suffix(22)
+        }
+        requestRadio(RadioRequest(station: station, track: track, fallback: fallback))
+    }
+
+    private func requestRadio(_ request: RadioRequest) {
+        send("play", ["uri": request.station])
+        pendingRadio = request
+        message = ""
+        changed()
+        // Soloist puede aceptar play y después quedar en idle sin emitir un error.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, self.pendingRadio === request else { return }
+            self.send("get_state")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                guard self.pendingRadio === request else { return }
+                self.pendingRadio = nil
+                if self.song.idle {
+                    if let artist = request.fallback {
+                        self.requestRadio(RadioRequest(station: artist, track: request.track, fallback: nil))
+                        return
+                    }
+                    self.send("play", ["uri": request.track])
+                    self.message = "Radio no disponible. Volviendo a la canción…"
+                }
+                self.changed()
+            }
+        }
+    }
+
+    func setRepeat(_ mode: RepeatMode) {
+        if mode == .track {
+            send("set_repeat_context", ["enabled": false])
+            send("set_repeat_track", ["enabled": true])
+        } else {
+            send("set_repeat_track", ["enabled": false])
+            send("set_repeat_context", ["enabled": mode == .context])
+        }
+    }
+
     func send(_ command:String, _ fields:JSON = [:]) {
+        if ["play","pause","skip_next","skip_prev","activate"].contains(command) { pendingRadio = nil }
         var request = fields
         request["type"] = "command"
         request["command"] = command
@@ -381,9 +470,18 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         bar.button?.toolTip = song.name.isEmpty ? "Compás · Spotify" : [song.name,song.artist].filter{!$0.isEmpty}.joined(separator:" — ")
     }
     func updateNowPlaying(_ song: Song) {
-        nowPlaying?.update(song)
+        var display = song
+        if player.logged {
+            display.shuffle = player.song.shuffle
+            display.repeatMode = player.song.repeatMode
+            display.canShuffle = player.song.canShuffle
+            display.canRepeat = player.song.canRepeat
+            display.contextURI = player.song.contextURI
+        }
+        nowPlaying?.update(display)
         radioItem?.isHidden = song.radioURI == nil
-        radioItem?.isEnabled = player.logged
+        radioItem?.title = player.startingRadio ? "Iniciando radio…" : "Iniciar radio de la canción"
+        radioItem?.isEnabled = player.logged && !player.startingRadio
         radioItem?.toolTip = player.logged ? nil : "Conectá Soloist para iniciar la radio de una canción."
     }
     func icon(_ name:String, _ label:String) -> NSImage? {
@@ -402,8 +500,8 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         return item
     }
     // La notificación de Spotify puede omitir la carátula o el identificador.
-    func loadDesktopMetadata() {
-        guard desktopRunning, desktopSong.cover == nil || desktopSong.trackURI == nil,
+    func loadDesktopMetadata(force: Bool = false) {
+        guard desktopRunning, force || desktopSong.cover == nil || desktopSong.trackURI == nil,
               desktopRequest == nil else { return }
         let p = makeProcess(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", """
         if application id "com.spotify.client" is running then
@@ -413,7 +511,7 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
                 try
                     set artworkURL to artwork url of song
                 end try
-                return (id of song) & linefeed & (player state as text) & linefeed & artworkURL & linefeed & (name of song) & linefeed & (artist of song)
+                return (id of song) & linefeed & (player state as text) & linefeed & artworkURL & linefeed & (name of song) & linefeed & (artist of song) & linefeed & (shuffling as text) & linefeed & (repeating as text)
             end tell
         end if
         """])
@@ -432,6 +530,10 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
                 self.desktopSong.cover = CoverView.url(parts[2])
                 self.desktopSong.name = parts[3]
                 self.desktopSong.artist = parts[4]
+                if parts.count >= 7 {
+                    self.desktopSong.shuffle = parts[5] == "true"
+                    self.desktopSong.repeatMode = parts[6] == "true" ? .context : .off
+                }
                 self.updateNowPlaying(self.desktopSong)
             }
         }
@@ -447,12 +549,20 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         let song = usingLocal ? player.song : desktopSong
         if usingLocal ? !song.name.isEmpty : running {
             let header = NowPlayingView()
+            header.shuffle.target = self
+            header.shuffle.action = #selector(toggleShuffle)
+            header.repeatButton.target = self
+            header.repeatButton.action = #selector(toggleRepeat)
             nowPlaying = header
-            add(song.name).view = header
+            let headerItem = add(song.name)
+            headerItem.isEnabled = true
+            headerItem.view = header
             radioItem = add("Iniciar radio de la canción", "dot.radiowaves.left.and.right", "songRadio")
             updateNowPlaying(song)
-            if !usingLocal { loadDesktopMetadata() }
+            if !usingLocal { loadDesktopMetadata(force: !player.logged) }
             menu.addItem(.separator())
+        } else if player.startingRadio {
+            add("Iniciando radio…", "dot.radiowaves.left.and.right")
         } else { add(usingLocal ? "Compás Mac" : "Compás") }
         let find = add("Buscar en Spotify…", "magnifyingglass", "search")
         if shortcut != nil {
@@ -484,9 +594,6 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
             for level in stride(from:100,through:0,by:-10) {
                 let item = add(level == 0 ? "Silenciar" : "\(level) %","","\(usingLocal ? "vol" : "deskvol")-\(level)",to:volume)
                 if usingLocal && song.volume == level {item.state = .on}
-            }
-            if usingLocal {
-                add(song.shuffle ? "Desactivar aleatorio":"Activar aleatorio","shuffle","shuffle")
             }
         } else if !hasKey {
             add("Abrir Spotify","arrow.up.right.square","open")
@@ -541,6 +648,28 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         hasKey = true
         player.start(key)
     }
+    @objc func toggleShuffle() {
+        if player.logged {
+            player.send("set_shuffle", ["enabled": !player.song.shuffle])
+        } else {
+            desktop("set shuffling to not shuffling")
+            loadDesktopMetadata(force: true)
+        }
+    }
+
+    @objc func toggleRepeat() {
+        if player.logged {
+            switch player.song.repeatMode {
+            case .off: player.setRepeat(.context)
+            case .context: player.setRepeat(.track)
+            case .track: player.setRepeat(.off)
+            }
+        } else {
+            desktop("set repeating to not repeating")
+            loadDesktopMetadata(force: true)
+        }
+    }
+
     func desktop(_ action:String) {
         guard desktopRunning else {return}
         let script = NSAppleScript(source:"tell application id \"com.spotify.client\" to \(action)")
@@ -577,9 +706,7 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         switch action {
         case "songRadio":
             let song = local ? player.song : desktopSong
-            // AppleScript reproduce el álbum aunque se le pase la radio como contexto.
-            guard player.logged, let station = song.radioURI else { return }
-            player.send("play", ["uri":station])
+            player.startRadio(from: song)
         case "checkUpdates": appUpdates.check(from: self)
         case "mediaLaunch": toggleMediaLaunch()
         case "search": search.show()
@@ -597,7 +724,6 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         case "desktopToggle": desktop("playpause")
         case "desktopNext": desktop("next track")
         case "desktopPrev": desktop("previous track")
-        case "shuffle": player.send("set_shuffle",["enabled":!player.song.shuffle])
         case "activate","play","pause","skip_next","skip_prev": player.send(action)
         default:
             guard let level = Int(action.split(separator:"-").last ?? ""), (0...100).contains(level) else {return}

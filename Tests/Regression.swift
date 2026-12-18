@@ -74,13 +74,18 @@ import MediaPlayer
     let header = controller.menu.items.first?.view as! NowPlayingView
     precondition(header.title.stringValue == "Prueba" && header.artist.stringValue == "Artista")
     precondition(header.status.stringValue == "Reproduciendo")
-    for label in ["Buscar en Spotify…", "Pausar", "Anterior", "Siguiente", "Volumen · 60 %", "Activar aleatorio"]
-    { precondition(controls.contains(label)) }
+    for label in ["Buscar en Spotify…", "Pausar", "Anterior", "Siguiente", "Volumen · 60 %"] {
+        precondition(controls.contains(label))
+    }
     precondition(
         controller.menu.items.first(where: { $0.title.hasPrefix("Volumen") })?.submenu?.items.count == 11)
-    player.event(["type": "playback_state", "status": "paused", "options": ["shuffle": true]])
+    precondition(header.shuffle.state == .off && header.repeatButton.state == .off)
+    player.event([
+        "type": "playback_state", "status": "paused", "options": ["shuffle": true],
+        "item": ["decorations": ["identity": ["name": "Prueba"]]],
+    ])
     let paused = entries()
-    precondition(paused.contains("Reproducir") && paused.contains("Desactivar aleatorio"))
+    precondition(paused.contains("Reproducir") && controller.nowPlaying?.shuffle.state == .on)
     player.event(["type": "auth_state", "logged_in": false])
     precondition(!entries().contains("Prueba"))
     let sample = "1234567890abcdefghijkl"

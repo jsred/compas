@@ -78,17 +78,28 @@ final class CoverView: NSImageView {
 }
 
 final class NowPlayingView: NSView {
-    let cover = CoverView(frame: NSRect(x: 14, y: 9, width: 80, height: 80))
+    let cover = CoverView(frame: NSRect(x: 14, y: 46, width: 80, height: 80))
     let title = NSTextField(labelWithString: "")
     let artist = NSTextField(labelWithString: "")
     let status = NSTextField(labelWithString: "")
+    let shuffle = NSButton(title: "Aleatorio", target: nil, action: nil)
+    let repeatButton = NSButton(title: "Repetir", target: nil, action: nil)
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 316, height: 98))
+        super.init(frame: NSRect(x: 0, y: 0, width: 316, height: 135))
+        for (index, button) in [shuffle, repeatButton].enumerated() {
+            button.frame = NSRect(x: 10 + index * 152, y: 4, width: 144, height: 34)
+            button.bezelStyle = .rounded
+            button.setButtonType(.pushOnPushOff)
+            button.imagePosition = .imageLeading
+            button.font = .systemFont(ofSize: 12, weight: .medium)
+            addSubview(button)
+        }
+        shuffle.image = NSImage(systemSymbolName: "shuffle", accessibilityDescription: nil)
         addSubview(cover)
         for (field, y, size, weight) in [(status, 63, 11, NSFont.Weight.medium),
                                          (title, 40, 14, .semibold), (artist, 20, 13, .regular)] {
-            field.frame = NSRect(x: 106, y: y, width: 198, height: 19)
+            field.frame = NSRect(x: 106, y: y + 37, width: 198, height: 19)
             field.font = .systemFont(ofSize: CGFloat(size), weight: weight)
             field.lineBreakMode = .byTruncatingTail
             field.maximumNumberOfLines = 1
@@ -102,6 +113,22 @@ final class NowPlayingView: NSView {
         title.stringValue = song.name.isEmpty ? "Compás" : song.name
         artist.stringValue = song.artist
         status.stringValue = song.name.isEmpty ? "Spotify" : (song.playing ? "Reproduciendo" : "En pausa")
+        if let context = song.contextURI, context.hasPrefix("spotify:station:") {
+            status.stringValue = context.hasPrefix("spotify:station:artist:") ? "Radio del artista" : "Radio de la canción"
+            if !song.playing { status.stringValue += " · En pausa" }
+        }
+        shuffle.state = song.shuffle ? .on : .off
+        shuffle.isEnabled = song.canShuffle
+        shuffle.toolTip = song.canShuffle ? "Alternar reproducción aleatoria" : "Spotify no permite aleatorio en esta reproducción."
+        repeatButton.state = song.repeatMode == .off ? .off : .on
+        repeatButton.isEnabled = song.canRepeat
+        repeatButton.image = NSImage(systemSymbolName: song.repeatMode == .track ? "repeat.1" : "repeat", accessibilityDescription: nil)
+        switch song.repeatMode {
+        case .off: repeatButton.title = "Repetir"
+        case .context: repeatButton.title = "Repetir todo"
+        case .track: repeatButton.title = "Repetir una"
+        }
+        repeatButton.toolTip = song.canRepeat ? "Cambiar modo de repetición" : "Spotify no permite repetir en esta reproducción."
         toolTip = [song.name, song.artist].filter { !$0.isEmpty }.joined(separator: " — ")
         cover.show(song.cover)
     }

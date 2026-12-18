@@ -4,6 +4,7 @@ import ServiceManagement
 
 final class FakeSocket: PlaybackSocket {
     var command = JSON()
+    var commands = [JSON]()
     var receiver: ((Result<URLSessionWebSocketTask.Message, Error>) -> Void)?
     var error: Error?
     var resumed = false
@@ -17,6 +18,7 @@ final class FakeSocket: PlaybackSocket {
     {
         guard case .string(let text) = message else { fatalError("Expected JSON") }
         command = try! JSONSerialization.jsonObject(with: Data(text.utf8)) as! JSON
+        commands.append(command)
         completionHandler(error)
     }
     func receive(completionHandler: @escaping @Sendable (Result<URLSessionWebSocketTask.Message, Error>) -> Void)

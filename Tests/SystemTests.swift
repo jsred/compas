@@ -199,14 +199,35 @@ let systemSpy = SystemSpy()
         }
     }
     for action in ["desktopToggle", "desktopPrev", "desktopNext", "deskvol-40"] { app.select(action) }
+    let desktopHeader = app.nowPlaying!
+    app.makeProcess = { _, _ in
+        tool(
+            "/usr/bin/printf", ["\(track)\\nplaying\\nhttps://i.scdn.co/image/test\\nTitle\\nBand\\ntrue\\ntrue"])
+    }
+    desktopHeader.shuffle.performClick(nil)
+    await eventually("desktop shuffle") { app.desktopRequest == nil }
+    precondition(actions.last?.contains("set shuffling") == true && desktopHeader.shuffle.state == .on)
+    precondition(desktopHeader.repeatButton.title == "Repetir todo")
+    app.makeProcess = { _, _ in
+        tool(
+            "/usr/bin/printf", ["\(track)\\nplaying\\nhttps://i.scdn.co/image/test\\nTitle\\nBand\\ntrue\\nfalse"]
+        )
+    }
+    desktopHeader.repeatButton.performClick(nil)
+    await eventually("desktop repeat") { app.desktopRequest == nil }
+    precondition(actions.last?.contains("set repeating") == true && desktopHeader.repeatButton.state == .off)
+    actions.removeLast(2)
     let uri = "spotify:playlist:1234567890abcdefghijkl"
     app.playPlaylist(Playlist(link: uri, name: "List")!)
     precondition(actions.count == 5 && actions.last!.contains(uri))
     let radio = app.radioItem!
     func notifyTrack(_ id: String) {
-        app.music(Notification(name: start.name, userInfo: [
-            "Track ID": id, "Name": "New song", "Artwork URL": "https://i.scdn.co/image/test"
-        ]))
+        app.music(
+            Notification(
+                name: start.name,
+                userInfo: [
+                    "Track ID": id, "Name": "New song", "Artwork URL": "https://i.scdn.co/image/test",
+                ]))
     }
     notifyTrack("spotify:episode:" + trackID)
     precondition(radio.isHidden && app.desktopRequest == nil)
@@ -226,6 +247,9 @@ let systemSpy = SystemSpy()
     app.menu.performActionForItem(at: app.menu.index(of: radio))
     precondition(socket.command["command"] as? String == "play" && socket.command["uri"] as? String == station)
     precondition(actions.count == 5)
+    precondition(!radio.isEnabled && radio.title == "Iniciando radio…")
+    player.event(["type": "playback_state", "status": "playing", "context": ["uri": station]])
+    precondition(radio.isEnabled && !player.startingRadio)
     app.menuNeedsUpdate(app.menu)
     precondition(app.menu.items.contains { $0.title == "Escuchar en esta Mac" })
     player.event(["type": "playback_state", "item": JSON()])
@@ -243,18 +267,27 @@ let systemSpy = SystemSpy()
     let otherID = "abcdefghijkl1234567890"
     player.event([
         "type": "playback_state", "status": "paused", "is_active": true,
-        "item": ["uri": "spotify:track:" + otherID, "decorations": ["identity": ["name": "Other"]]]
+        "item": ["uri": "spotify:track:" + otherID, "decorations": ["identity": ["name": "Other"]]],
     ])
     precondition(!localRadio.isHidden && localRadio.title == "Iniciar radio de la canción")
     app.menu.performActionForItem(at: app.menu.index(of: localRadio))
     precondition(socket.command["command"] as? String == "play")
     precondition(socket.command["uri"] as? String == "spotify:station:track:" + otherID)
     precondition(actions.count == 5)
+    let loading = MenuApp()
+    loading.isolateUI()
+    loading.player.logged = true
+    loading.player.ws = FakeSocket()
+    loading.player.startRadio(from: player.song)
+    loading.menuNeedsUpdate(loading.menu)
+    precondition(loading.menu.items.first?.title == "Iniciando radio…")
+    loading.player.unplug()
+    precondition(!loading.player.startingRadio)
     var cleared = player.song
     cleared.apply(["type": "playback_state"])
     precondition(cleared.radioURI == nil)
     print("Song radio, desktop fallback and playback changes OK")
-    app.select("shuffle")
+    app.nowPlaying!.shuffle.performClick(nil)
     precondition(socket.command["enabled"] as? Bool == true)
     app.select("vol-50")
     app.select("vol-101")
@@ -267,6 +300,7 @@ let systemSpy = SystemSpy()
     let stale = MediaControls(player: player).handler(for: .play)
     let unavailable = await Task.detached { stale(nil) }.value
     precondition(unavailable == .noActionableNowPlayingItem && stale(nil) == .noActionableNowPlayingItem)
+    try await modeTests(app, socket)
     try await updateTests(app)
     app.select("quit")
     precondition(systemSpy.terminated)
@@ -392,4 +426,75 @@ let systemSpy = SystemSpy()
     precondition(systemSpy.launched == nil)
     center.playbackState = .stopped
     center.nowPlayingInfo = nil
+}
+
+@MainActor func modeTests(_ app: MenuApp, _ socket: FakeSocket) async throws {
+    let player = app.player
+    let header = app.nowPlaying!
+    player.event(["type": "options_changed", "options": ["shuffle": true, "repeat": "off"]])
+    precondition(header.shuffle.state == .on && header.repeatButton.state == .off)
+    header.shuffle.performClick(nil)
+    precondition(
+        socket.command["command"] as? String == "set_shuffle" && socket.command["enabled"] as? Bool == false)
+    for (mode, first, second, enabled, label) in [
+        ("context", "set_repeat_track", "set_repeat_context", true, "Repetir todo"),
+        ("track", "set_repeat_context", "set_repeat_track", true, "Repetir una"),
+        ("off", "set_repeat_track", "set_repeat_context", false, "Repetir"),
+    ] {
+        header.repeatButton.performClick(nil)
+        let pair = Array(socket.commands.suffix(2))
+        precondition(pair[0]["command"] as? String == first && pair[0]["enabled"] as? Bool == false)
+        precondition(pair[1]["command"] as? String == second && pair[1]["enabled"] as? Bool == enabled)
+        player.event(["type": "options_changed", "options": ["repeat": mode]])
+        precondition(header.repeatButton.title == label)
+    }
+
+    let id = "1234567890abcdefghijkl"
+    let artist = "abcdefghijkl1234567890"
+    let seed: JSON = [
+        "uri": "spotify:track:" + id,
+        "decorations": [
+            "identity": ["name": "Song"], "creators": [["entity": ["uri": "spotify:artist:" + artist]]],
+        ],
+    ]
+    let test = Player()
+    let connection = FakeSocket()
+    test.logged = true
+    test.ws = connection
+    test.event(["type": "playback_state", "item": seed, "status": "playing"])
+    let source = test.song
+    test.startRadio(from: source)
+    let idle: JSON = ["type": "playback_state", "status": "idle"]
+    test.event(idle)
+    precondition(test.song.artistURI == nil)
+    let station = "spotify:station:artist:" + artist
+    await eventually("artist radio after empty track radio") { connection.command["uri"] as? String == station }
+    test.event([
+        "type": "playback_state", "context": ["uri": station], "status": "playing",
+        "available_actions": ["pause": JSON()], "item": seed,
+    ])
+    precondition(!test.startingRadio)
+    header.update(test.song)
+    precondition(header.status.stringValue == "Radio del artista")
+    precondition(!header.shuffle.isEnabled && !header.repeatButton.isEnabled)
+    test.event([
+        "type": "playback_state", "context": ["uri": source.radioURI!], "status": "paused",
+        "available_actions": ["shuffle": JSON(), "set_repeat": JSON()], "item": seed,
+    ])
+    header.update(test.song)
+    precondition(header.status.stringValue == "Radio de la canción · En pausa")
+    precondition(header.shuffle.isEnabled && header.repeatButton.isEnabled)
+    test.startRadio(from: source)
+    test.event(idle)
+    await eventually("recheck before fallback") { connection.command["command"] as? String == "get_state" }
+    test.send("pause")
+    try await Task.sleep(nanoseconds: 800_000_000)
+    precondition(!test.startingRadio && connection.command["command"] as? String == "pause")
+    test.startRadio(from: source)
+    test.event(idle)
+    await eventually("unavailable stations replay original track") {
+        connection.command["uri"] as? String == source.trackURI
+    }
+    precondition(!test.startingRadio && test.message.contains("Radio no disponible"))
+    print("Shuffle, repeat modes, radio fallback and cancellation OK")
 }
