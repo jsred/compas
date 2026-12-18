@@ -21,10 +21,7 @@ player.changed = {
     for button in [header.previous, header.playPause, header.next] {
         precondition(button.target === controller && button.action != nil && button.image != nil && button.isEnabled)
     }
-    if player.song.trackURI?.hasPrefix("spotify:track:") == true {
-        precondition(controller.radioItem?.isHidden == false && controller.radioItem?.isEnabled == true)
-        print("OK. Radio disponible para la canción actual")
-    }
+    precondition(!controller.menu.items.contains { $0.representedObject as? String == "songRadio" })
     let volume = controller.menu.items.first{$0.title.hasPrefix("Volumen")}!.submenu!
     precondition(volume.items.count == 11)
     let lists = controller.menu.items.first{$0.title == "Playlists"}!.submenu!

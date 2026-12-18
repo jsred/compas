@@ -54,16 +54,7 @@ enum RepeatMode: String {
 struct Song {
     var name = ""
     var artist = ""
-    var trackURI: String?
-    var radioURI: String? {
-        guard let trackURI,
-              trackURI.range(of: #"\Aspotify:track:[A-Za-z0-9]{22}\z"#, options: .regularExpression) != nil
-        else { return nil }
-        return "spotify:station:track:" + trackURI.suffix(22)
-    }
-    var artistURI: String?
     var contextURI: String?
-    var idle = false
     var canShuffle = true
     var canRepeat = true
     var repeatMode = RepeatMode.off
@@ -81,7 +72,7 @@ struct Song {
             contextURI = context?["uri"] as? String
             playlist = context.flatMap(Playlist.init(context:))
         }
-        if let status = obj["status"] as? String { playing = status == "playing"; idle = status == "idle" }
+        if let status = obj["status"] as? String { playing = status == "playing" }
         if let number = obj["volume"] as? Int { volume = max(0,min(100,number)) }
         let options = obj["options"] as? JSON
         if let enabled = options?["shuffle"] as? Bool { shuffle = enabled }
@@ -97,21 +88,17 @@ struct Song {
             duration = nil
         }
         if let item = obj["item"] as? JSON {
-            trackURI = item["uri"] as? String
             let dec = item["decorations"] as? JSON ?? [:]
             let playback = dec["playback"] as? JSON
             duration = (playback?["duration_ms"] as? Double).map { $0 / 1000 }
             cover = CoverView.soloist(dec)
             name = (dec["identity"] as? JSON)?["name"] as? String ?? ""
             let creators = dec["creators"] as? [JSON] ?? []
-            artistURI = (creators.first?["entity"] as? JSON)?["uri"] as? String
             artist = creators.compactMap { creator -> String? in
                 let decoration = (creator["entity"] as? JSON)?["decorations"] as? JSON
                 return (decoration?["identity"] as? JSON)?["name"] as? String
             }.joined(separator:", ")
         } else if obj["type"] as? String == "playback_state" {
-            trackURI = nil
-            artistURI = nil
             name = ""
             artist = ""
             cover = nil
@@ -234,7 +221,6 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         DispatchQueue.main.asyncAfter(deadline:.now()+0.1) { self.waitForExit(key,attempt+1) }
     }
     func unplug() {
-        pendingRadio = nil
         let current = ws
         ws = nil
         current?.cancel(with:.goingAway,reason:nil)
@@ -302,12 +288,9 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         case "auth_state":
             logged = obj["logged_in"] as? Bool == true
             message = logged ? "" : "En Spotify, elegí «Compás Mac» en Dispositivos"
-            if logged { song.apply(obj); send("get_state") } else { pendingRadio = nil; song = Song() }
+            if logged { song.apply(obj); send("get_state") } else { song = Song() }
         case "playback_state":
             song.apply(obj)
-            if let request = pendingRadio, song.contextURI == request.station && song.playing {
-                pendingRadio = nil
-            }
             message = ""
         case "options_changed":
             song.apply(obj)
@@ -318,54 +301,6 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         default: return
         }
         changed()
-    }
-    private final class RadioRequest {
-        let station: String
-        let track: String
-        let fallback: String?
-
-        init(station: String, track: String, fallback: String?) {
-            self.station = station
-            self.track = track
-            self.fallback = fallback
-        }
-    }
-    private var pendingRadio: RadioRequest?
-    var startingRadio: Bool { pendingRadio != nil }
-
-    func startRadio(from seed: Song) {
-        guard logged, let station = seed.radioURI, let track = seed.trackURI else { return }
-        let artist = song.trackURI == track ? song.artistURI : seed.artistURI
-        var fallback: String?
-        if let artist, artist.range(of: #"\Aspotify:artist:[A-Za-z0-9]{22}\z"#, options: .regularExpression) != nil {
-            fallback = "spotify:station:artist:" + artist.suffix(22)
-        }
-        requestRadio(RadioRequest(station: station, track: track, fallback: fallback))
-    }
-
-    private func requestRadio(_ request: RadioRequest) {
-        send("play", ["uri": request.station])
-        pendingRadio = request
-        message = ""
-        changed()
-        // Soloist puede aceptar play y después quedar en idle sin emitir un error.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self, self.pendingRadio === request else { return }
-            self.send("get_state")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                guard self.pendingRadio === request else { return }
-                self.pendingRadio = nil
-                if self.song.idle {
-                    if let artist = request.fallback {
-                        self.requestRadio(RadioRequest(station: artist, track: request.track, fallback: nil))
-                        return
-                    }
-                    self.send("play", ["uri": request.track])
-                    self.message = "Radio no disponible. Volviendo a la canción…"
-                }
-                self.changed()
-            }
-        }
     }
 
     func setRepeat(_ mode: RepeatMode) {
@@ -379,7 +314,6 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
     }
 
     func send(_ command:String, _ fields:JSON = [:]) {
-        if ["play","pause","skip_next","skip_prev","activate"].contains(command) { pendingRadio = nil }
         var request = fields
         request["type"] = "command"
         request["command"] = command
@@ -410,7 +344,6 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
     var bar: NSStatusItem!
     var desktopSong = Song()
     weak var nowPlaying: NowPlayingView?
-    weak var radioItem: NSMenuItem?
     @MainActor lazy var search = SearchPanel(app: self)
     var shortcutKey = SearchShortcut.defaultKey
     var shortcut: SearchShortcut?
@@ -452,7 +385,6 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         let info = note.userInfo ?? [:]
         if let desktopRequest, desktopRequest.isRunning { desktopRequest.terminate() }
         desktopRequest = nil
-        desktopSong.trackURI = info["Track ID"] as? String
         desktopSong.cover = CoverView.url(info["Artwork URL"])
         desktopSong.name = info["Name"] as? String ?? ""
         desktopSong.artist = info["Artist"] as? String ?? ""
@@ -479,10 +411,6 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
             display.contextURI = player.song.contextURI
         }
         nowPlaying?.update(display)
-        radioItem?.isHidden = song.radioURI == nil
-        radioItem?.title = player.startingRadio ? "Iniciando radio…" : "Iniciar radio de la canción"
-        radioItem?.isEnabled = player.logged && !player.startingRadio
-        radioItem?.toolTip = player.logged ? nil : "Conectá Soloist para iniciar la radio de una canción."
     }
     func icon(_ name:String, _ label:String) -> NSImage? {
         let image = NSImage(systemSymbolName:name,accessibilityDescription:label)
@@ -499,9 +427,9 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         (parent ?? menu).addItem(item)
         return item
     }
-    // La notificación de Spotify puede omitir la carátula o el identificador.
+    // La notificación de Spotify puede omitir la carátula.
     func loadDesktopMetadata(force: Bool = false) {
-        guard desktopRunning, force || desktopSong.cover == nil || desktopSong.trackURI == nil,
+        guard desktopRunning, force || desktopSong.cover == nil,
               desktopRequest == nil else { return }
         let p = makeProcess(URL(fileURLWithPath: "/usr/bin/osascript"), ["-e", """
         if application id "com.spotify.client" is running then
@@ -511,7 +439,7 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
                 try
                     set artworkURL to artwork url of song
                 end try
-                return (id of song) & linefeed & (player state as text) & linefeed & artworkURL & linefeed & (name of song) & linefeed & (artist of song) & linefeed & (shuffling as text) & linefeed & (repeating as text)
+                return (player state as text) & linefeed & artworkURL & linefeed & (name of song) & linefeed & (artist of song) & linefeed & (shuffling as text) & linefeed & (repeating as text)
             end tell
         end if
         """])
@@ -524,15 +452,14 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
             DispatchQueue.main.async {
                 guard let self, self.desktopRequest === proc else { return }
                 self.desktopRequest = nil
-                guard parts.count >= 5, !self.local else { return }
-                self.desktopSong.trackURI = parts[0]
-                self.desktopSong.playing = parts[1] == "playing"
-                self.desktopSong.cover = CoverView.url(parts[2])
-                self.desktopSong.name = parts[3]
-                self.desktopSong.artist = parts[4]
-                if parts.count >= 7 {
-                    self.desktopSong.shuffle = parts[5] == "true"
-                    self.desktopSong.repeatMode = parts[6] == "true" ? .context : .off
+                guard parts.count >= 4, !self.local else { return }
+                self.desktopSong.playing = parts[0] == "playing"
+                self.desktopSong.cover = CoverView.url(parts[1])
+                self.desktopSong.name = parts[2]
+                self.desktopSong.artist = parts[3]
+                if parts.count >= 6 {
+                    self.desktopSong.shuffle = parts[4] == "true"
+                    self.desktopSong.repeatMode = parts[5] == "true" ? .context : .off
                 }
                 self.updateNowPlaying(self.desktopSong)
             }
@@ -544,7 +471,6 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
     func menuNeedsUpdate(_ source:NSMenu) {
         guard source === menu else {return}
         nowPlaying = nil
-        radioItem = nil
         menu.removeAllItems()
         let usingLocal = local
         let running = desktopRunning
@@ -563,12 +489,9 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
             let headerItem = add(song.name)
             headerItem.isEnabled = true
             headerItem.view = header
-            radioItem = add("Iniciar radio de la canción", "dot.radiowaves.left.and.right", "songRadio")
             updateNowPlaying(song)
             if !usingLocal { loadDesktopMetadata(force: !player.logged) }
             menu.addItem(.separator())
-        } else if player.startingRadio {
-            add("Iniciando radio…", "dot.radiowaves.left.and.right")
         } else { add(usingLocal ? "Compás Mac" : "Compás") }
         let find = add("Buscar en Spotify…", "magnifyingglass", "search")
         if shortcut != nil {
@@ -720,9 +643,6 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
             return
         }
         switch action {
-        case "songRadio":
-            let song = local ? player.song : desktopSong
-            player.startRadio(from: song)
         case "checkUpdates": appUpdates.check(from: self)
         case "mediaLaunch": toggleMediaLaunch()
         case "search": search.show()
