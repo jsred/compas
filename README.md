@@ -32,8 +32,9 @@ The app’s menus are in Spanish. The steps below use the labels you’ll see on
 | To do this | In Compás |
 | --- | --- |
 | Start a song radio | With [Soloist connected](#play-music-without-the-spotify-desktop-app), choose **Iniciar radio de la canción**. If Spotify returns an empty station and playback stops, Compás tries the artist’s radio, then the original song. |
-| Toggle shuffle | Click **Aleatorio** below the artwork. |
-| Change repeat mode | Click **Repetir** to cycle through repeat all, repeat one, and off. Without Soloist, the desktop app supports repeat on or off. |
+| Control playback | Use the three center buttons below the artwork to go back, pause or resume, and skip ahead. |
+| Toggle shuffle | Click the crossed arrows on the left. |
+| Change repeat mode | Click the looping arrows on the right to cycle through repeat all, repeat one, and off. Without Soloist, the desktop app supports repeat on or off. |
 | Save a playlist | Copy its Spotify link, then choose **Playlists → Agregar por enlace…** |
 | Play a saved playlist | Open **Playlists** and select a playlist under **Guardadas en Compás**. |
 | Remove a saved playlist | Choose **Playlists → Quitar de Compás**. This only removes the local shortcut. |

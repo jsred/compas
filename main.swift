@@ -543,16 +543,22 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
     func menuDidClose(_ menu: NSMenu) { menuIsOpen = false; nowPlaying = nil }
     func menuNeedsUpdate(_ source:NSMenu) {
         guard source === menu else {return}
+        nowPlaying = nil
+        radioItem = nil
         menu.removeAllItems()
         let usingLocal = local
         let running = desktopRunning
         let song = usingLocal ? player.song : desktopSong
         if usingLocal ? !song.name.isEmpty : running {
             let header = NowPlayingView()
-            header.shuffle.target = self
-            header.shuffle.action = #selector(toggleShuffle)
-            header.repeatButton.target = self
-            header.repeatButton.action = #selector(toggleRepeat)
+            for (button, action) in [(header.shuffle, #selector(toggleShuffle)),
+                                     (header.previous, #selector(previousTrack)),
+                                     (header.playPause, #selector(togglePlayback)),
+                                     (header.next, #selector(nextTrack)),
+                                     (header.repeatButton, #selector(toggleRepeat))] {
+                button.target = self
+                button.action = action
+            }
             nowPlaying = header
             let headerItem = add(song.name)
             headerItem.isEnabled = true
@@ -577,14 +583,12 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         if usingLocal || running {
             if !usingLocal {add("Controlando Spotify de escritorio")}
             menu.addItem(.separator())
-            if usingLocal {
-                add(song.playing ? "Pausar" : "Reproducir",song.playing ? "pause.fill":"play.fill",song.playing ? "pause":"play")
-            } else {
-                add("Reproducir o pausar","playpause.fill","desktopToggle")
+            if usingLocal && song.name.isEmpty {
+                add("Reproducir", "play.fill", "play")
+                add("Anterior", "backward.fill", "skip_prev")
+                add("Siguiente", "forward.fill", "skip_next")
+                menu.addItem(.separator())
             }
-            add("Anterior","backward.fill",usingLocal ? "skip_prev":"desktopPrev")
-            add("Siguiente","forward.fill",usingLocal ? "skip_next":"desktopNext")
-            menu.addItem(.separator())
             let volume = NSMenu()
             volume.autoenablesItems = false
             let label = usingLocal ? "Volumen · \(song.volume) %" : "Volumen"
@@ -648,6 +652,18 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         hasKey = true
         player.start(key)
     }
+    @objc func previousTrack() {
+        if local { player.send("skip_prev") } else { desktop("previous track") }
+    }
+
+    @objc func togglePlayback() {
+        if local { player.send(player.song.playing ? "pause" : "play") } else { desktop("playpause") }
+    }
+
+    @objc func nextTrack() {
+        if local { player.send("skip_next") } else { desktop("next track") }
+    }
+
     @objc func toggleShuffle() {
         if player.logged {
             player.send("set_shuffle", ["enabled": !player.song.shuffle])
@@ -721,10 +737,7 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
             }
         case "restart": if let key = Vault.read() {player.start(key)} else {setup()}
         case "update": update()
-        case "desktopToggle": desktop("playpause")
-        case "desktopNext": desktop("next track")
-        case "desktopPrev": desktop("previous track")
-        case "activate","play","pause","skip_next","skip_prev": player.send(action)
+        case "activate","play","skip_next","skip_prev": player.send(action)
         default:
             guard let level = Int(action.split(separator:"-").last ?? ""), (0...100).contains(level) else {return}
             if action.hasPrefix("deskvol-") {desktop("set sound volume to \(level)")}

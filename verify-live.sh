@@ -16,8 +16,11 @@ var checking = false
 player.changed = {
     guard !checking, player.logged, player.song.active, !player.song.name.isEmpty else {return}
     controller.menuNeedsUpdate(controller.menu)
-    let commands = controller.menu.items.compactMap{$0.representedObject as? String}
-    precondition(commands.contains("skip_next") && commands.contains("skip_prev") && commands.contains(player.song.playing ? "pause":"play"))
+    guard let header = controller.nowPlaying, let url = player.song.cover else {fatalError("Sin portada")}
+    precondition(header.playPause.title == (player.song.playing ? "Pausar" : "Reproducir"))
+    for button in [header.previous, header.playPause, header.next] {
+        precondition(button.target === controller && button.action != nil && button.image != nil && button.isEnabled)
+    }
     if player.song.trackURI?.hasPrefix("spotify:track:") == true {
         precondition(controller.radioItem?.isHidden == false && controller.radioItem?.isEnabled == true)
         print("OK. Radio disponible para la canción actual")
@@ -32,7 +35,6 @@ player.changed = {
     print("Listas disponibles:",controller.library.all.count)
     print("OK. Metadatos reales de Spotify y comandos del menú. Volumen \(player.song.volume) %, reproduciendo \(player.song.playing)")
     checking = true
-    guard let header = controller.nowPlaying, let url = player.song.cover else {fatalError("Sin portada")}
     precondition(header.cover.source == url && header.title.stringValue == player.song.name)
     let placeholder = header.cover.image
     Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in

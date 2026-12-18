@@ -78,35 +78,64 @@ final class CoverView: NSImageView {
 }
 
 final class NowPlayingView: NSView {
-    let cover = CoverView(frame: NSRect(x: 14, y: 46, width: 80, height: 80))
+    let cover = CoverView(frame: NSRect(x: 16, y: 62, width: 80, height: 80))
     let title = NSTextField(labelWithString: "")
     let artist = NSTextField(labelWithString: "")
     let status = NSTextField(labelWithString: "")
-    let shuffle = NSButton(title: "Aleatorio", target: nil, action: nil)
-    let repeatButton = NSButton(title: "Repetir", target: nil, action: nil)
+    let shuffle = NSButton()
+    let previous = NSButton()
+    let playPause = NSButton()
+    let next = NSButton()
+    let repeatButton = NSButton()
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 316, height: 135))
-        for (index, button) in [shuffle, repeatButton].enumerated() {
-            button.frame = NSRect(x: 10 + index * 152, y: 4, width: 144, height: 34)
-            button.bezelStyle = .rounded
-            button.setButtonType(.pushOnPushOff)
-            button.imagePosition = .imageLeading
-            button.font = .systemFont(ofSize: 12, weight: .medium)
-            addSubview(button)
-        }
-        shuffle.image = NSImage(systemSymbolName: "shuffle", accessibilityDescription: nil)
+        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 154))
+        cover.wantsLayer = true
+        cover.layer?.cornerRadius = 10
+        cover.layer?.cornerCurve = .continuous
+        cover.layer?.masksToBounds = true
+        cover.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
         addSubview(cover)
-        for (field, y, size, weight) in [(status, 63, 11, NSFont.Weight.medium),
-                                         (title, 40, 14, .semibold), (artist, 20, 13, .regular)] {
-            field.frame = NSRect(x: 106, y: y + 37, width: 198, height: 19)
+        for (field, y, size, weight) in [(status, 120, 11, NSFont.Weight.medium),
+                                         (title, 95, 15, .semibold), (artist, 74, 13, .regular)] {
+            field.frame = NSRect(x: 110, y: y, width: 194, height: 20)
+            field.autoresizingMask = .width
             field.font = .systemFont(ofSize: CGFloat(size), weight: weight)
             field.lineBreakMode = .byTruncatingTail
             field.maximumNumberOfLines = 1
             field.textColor = field === title ? .labelColor : .secondaryLabelColor
             addSubview(field)
         }
+
+        for button in [shuffle, previous, playPause, next, repeatButton] {
+            button.isBordered = false
+            button.contentTintColor = .labelColor
+            addSubview(button)
+        }
+        shuffle.setButtonType(.pushOnPushOff)
+        repeatButton.setButtonType(.pushOnPushOff)
+        configure(previous, "backward.fill", "Anterior", 17)
+        configure(next, "forward.fill", "Siguiente", 17)
+        configure(shuffle, "shuffle", "Aleatorio", 15)
     }
+
+    override func layout() {
+        super.layout()
+        let step = (bounds.width - 80) / 4
+        for (index, button) in [shuffle, previous, playPause, next, repeatButton].enumerated() {
+            button.frame = NSRect(x: 16 + CGFloat(index) * step, y: 4, width: 48, height: 48)
+        }
+    }
+
+    private func configure(_ button: NSButton, _ symbol: String, _ label: String, _ size: CGFloat) {
+        button.title = label
+        button.imagePosition = .imageOnly
+        button.setAccessibilityLabel(label)
+        button.toolTip = label
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: size, weight: .semibold))
+    }
+
     required init?(coder: NSCoder) { return nil }
 
     func update(_ song: Song) {
@@ -117,18 +146,21 @@ final class NowPlayingView: NSView {
             status.stringValue = context.hasPrefix("spotify:station:artist:") ? "Radio del artista" : "Radio de la canción"
             if !song.playing { status.stringValue += " · En pausa" }
         }
+        configure(playPause, song.playing ? "pause.circle.fill" : "play.circle.fill",
+                  song.playing ? "Pausar" : "Reproducir", 35)
         shuffle.state = song.shuffle ? .on : .off
+        shuffle.contentTintColor = song.shuffle ? .controlAccentColor : .secondaryLabelColor
         shuffle.isEnabled = song.canShuffle
         shuffle.toolTip = song.canShuffle ? "Alternar reproducción aleatoria" : "Spotify no permite aleatorio en esta reproducción."
         repeatButton.state = song.repeatMode == .off ? .off : .on
         repeatButton.isEnabled = song.canRepeat
-        repeatButton.image = NSImage(systemSymbolName: song.repeatMode == .track ? "repeat.1" : "repeat", accessibilityDescription: nil)
+        repeatButton.contentTintColor = song.repeatMode == .off ? .secondaryLabelColor : .controlAccentColor
         switch song.repeatMode {
-        case .off: repeatButton.title = "Repetir"
-        case .context: repeatButton.title = "Repetir todo"
-        case .track: repeatButton.title = "Repetir una"
+        case .off: configure(repeatButton, "repeat", "Repetir", 15)
+        case .context: configure(repeatButton, "repeat", "Repetir todo", 15)
+        case .track: configure(repeatButton, "repeat.1", "Repetir una", 15)
         }
-        repeatButton.toolTip = song.canRepeat ? "Cambiar modo de repetición" : "Spotify no permite repetir en esta reproducción."
+        repeatButton.toolTip = song.canRepeat ? repeatButton.title : "Spotify no permite repetir en esta reproducción."
         toolTip = [song.name, song.artist].filter { !$0.isEmpty }.joined(separator: " — ")
         cover.show(song.cover)
     }

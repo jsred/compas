@@ -198,8 +198,13 @@ let systemSpy = SystemSpy()
             return NSAppleEventDescriptor.null()
         }
     }
-    for action in ["desktopToggle", "desktopPrev", "desktopNext", "deskvol-40"] { app.select(action) }
     let desktopHeader = app.nowPlaying!
+    for (button, action) in [(desktopHeader.playPause, "playpause"), (desktopHeader.previous, "previous track"),
+                             (desktopHeader.next, "next track")] {
+        button.performClick(nil)
+        precondition(actions.last?.hasSuffix(action) == true)
+    }
+    app.select("deskvol-40")
     app.makeProcess = { _, _ in
         tool(
             "/usr/bin/printf", ["\(track)\\nplaying\\nhttps://i.scdn.co/image/test\\nTitle\\nBand\\ntrue\\ntrue"])

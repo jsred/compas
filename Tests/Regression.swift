@@ -5,6 +5,8 @@ import MediaPlayer
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
     let controller = MenuApp()
+    precondition(controller.desktopApps(MediaLaunch.appID).isEmpty)
+    controller.isolateUI()
     let player = controller.player
     let socket = FakeSocket()
     player.ws = socket
@@ -26,6 +28,9 @@ import MediaPlayer
     }
     print("Actualizaciones manuales y verificación de firmas OK")
     player.event(["type": "auth_state", "logged_in": true, "is_active": true])
+    precondition(entries().contains("Reproducir") && controller.nowPlaying == nil)
+    controller.select("play")
+    precondition(socket.command["command"] as? String == "play")
     player.event([
         "type": "playback_state", "status": "playing", "volume": 60, "is_active": true,
         "item": [
@@ -36,9 +41,14 @@ import MediaPlayer
         ],
     ])
     let controls = entries()
-    for action in ["pause", "skip_next", "skip_prev"] {
-        let button = controller.menu.items.first { $0.representedObject as? String == action }!
-        controller.menu.performActionForItem(at: controller.menu.index(of: button))
+    let header = controller.menu.items.first?.view as! NowPlayingView
+    header.layoutSubtreeIfNeeded()
+    let buttons = [header.shuffle, header.previous, header.playPause, header.next, header.repeatButton]
+    precondition(buttons.allSatisfy { $0.imagePosition == .imageOnly && $0.image != nil && $0.target === controller })
+    precondition(header.playPause.frame.midX == header.bounds.midX)
+    precondition(header.playPause.title == "Pausar" && header.playPause.accessibilityLabel() == "Pausar")
+    for (button, action) in [(header.playPause, "pause"), (header.next, "skip_next"), (header.previous, "skip_prev")] {
+        button.performClick(nil)
         precondition(socket.command["command"] as? String == action)
     }
     let media = controller.mediaControls
@@ -71,10 +81,10 @@ import MediaPlayer
     player.song.active = true
     player.song.playing = true
     print("Controles del menú, comandos multimedia, pausa, reanudación y liberación de la sesión OK")
-    let header = controller.menu.items.first?.view as! NowPlayingView
     precondition(header.title.stringValue == "Prueba" && header.artist.stringValue == "Artista")
     precondition(header.status.stringValue == "Reproduciendo")
-    for label in ["Buscar en Spotify…", "Pausar", "Anterior", "Siguiente", "Volumen · 60 %"] {
+    precondition(controls.allSatisfy { !["Pausar", "Anterior", "Siguiente"].contains($0) })
+    for label in ["Buscar en Spotify…", "Volumen · 60 %"] {
         precondition(controls.contains(label))
     }
     precondition(
@@ -84,8 +94,10 @@ import MediaPlayer
         "type": "playback_state", "status": "paused", "options": ["shuffle": true],
         "item": ["decorations": ["identity": ["name": "Prueba"]]],
     ])
-    let paused = entries()
-    precondition(paused.contains("Reproducir") && controller.nowPlaying?.shuffle.state == .on)
+    controller.updateNowPlaying(player.song)
+    precondition(header.playPause.title == "Reproducir" && header.shuffle.state == .on)
+    header.playPause.performClick(nil)
+    precondition(socket.command["command"] as? String == "play")
     player.event(["type": "auth_state", "logged_in": false])
     precondition(!entries().contains("Prueba"))
     let sample = "1234567890abcdefghijkl"
