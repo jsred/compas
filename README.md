@@ -1,39 +1,79 @@
-# Compás
+<p align="center">
+  <img src="Assets/Compas.png" width="112" height="112" alt="Compás app icon">
+</p>
 
-Controlá Spotify desde la barra de menú de macOS. Compás muestra la portada y el tema actual, guarda playlists en tu Mac y admite las teclas multimedia.
+<h1 align="center">Compás</h1>
 
-## Instalar y actualizar
+<p align="center">
+  Control Spotify from your Mac’s menu bar.
+</p>
 
-Necesitás una Mac con Apple Silicon y macOS 13 o posterior.
+<p align="center">
+  <a href="https://github.com/jsred/compas/releases/latest"><strong>Download for macOS</strong></a>
+  · Apple Silicon · macOS 13 or later · <a href="LICENSE">MIT license</a>
+</p>
 
-1. Descargá el ZIP de Compás desde [GitHub Releases](https://github.com/jsred/compas/releases) o usá la copia que te compartieron.
-2. Descomprimilo y mové **Compás.app** a Aplicaciones antes de abrirlo. Las compilaciones locales tienen firma ad hoc y carecen de notarización de Apple. macOS puede solicitar autorización en Privacidad y seguridad.
-3. Abrí la nota musical de la barra de menú. Con Spotify de escritorio abierto ya podés controlar la reproducción.
-4. Cuando quieras revisar si hay una versión nueva, usá **Opciones → Buscar actualizaciones…**. Si hay una compatible, podés revisar las novedades y elegir si la instalás. Compás se reinicia al completar la instalación.
+Click the music note to see the current track, artist, and album artwork. Pause playback, skip a track, adjust the volume, or switch playlists without leaving the app you’re working in.
 
-La consulta y la instalación se hacen a pedido. Hasta que se publique el primer catálogo, Compás indica que todavía no hay versiones disponibles. **Actualizar Soloist** controla únicamente el motor de reproducción.
+Start with the Spotify desktop app. If you have Spotify Premium, you can also [play music through Soloist](#play-music-without-the-spotify-desktop-app) or [search Spotify](#search-spotify) from the keyboard.
 
-## Funciones opcionales
+## Get started
 
-- Para escuchar directamente en esta Mac, elegí **Opciones → Instalar Soloist** y luego **Conectar Soloist**. Usá tu propia [clave de Soloist](https://developer.spotify.com/dashboard/soloist) y elegí Compás Mac en los dispositivos de Spotify.
-- Para buscar en el catálogo, abrí **Buscar en Spotify…** con ⌃⌥F. En **Conectar Spotify…** vas a encontrar la dirección de redirección y las instrucciones para configurar tu Client ID.
-- **Opciones → Abrir Compás con teclas multimedia** habilita un auxiliar de inicio de sesión para abrir el menú cuando no hay un reproductor activo.
+1. Open the [latest release](https://github.com/jsred/compas/releases/latest) and download the file ending in `-arm64.zip` under **Assets**.
+2. Unzip it, move **Compás.app** to **Applications**, and open it. Look for the music note in the menu bar.
+3. Start a song in Spotify on your Mac. Click the music note and try pausing the song. If macOS asks, allow Compás to control Spotify.
 
-## Compilar y probar
+The app’s menus are in Spanish. The steps below use the labels you’ll see on screen.
 
-Con las herramientas de línea de comandos de Xcode instaladas, ejecutá `./build.sh`. La primera compilación descarga el SDK de [Sparkle](https://sparkle-project.org/) y comprueba su SHA-256. El resultado queda en `build/Compás.app`.
+> **First launch** · Compás is ad hoc signed and hasn’t been notarized by Apple. If macOS blocks it, review [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445). Only proceed if you trust the download.
 
-- `./test.sh` prueba los controles, el menú, las preferencias de actualización y los datos de Spotify.
-- `./verify-live.sh` comprueba la conexión con una sesión activa de Soloist que tenga una portada y playlists guardadas.
+## Everyday controls
 
-## Publicación manual
+| To do this | In Compás |
+| --- | --- |
+| Save a playlist | Copy its Spotify link, then choose **Playlists → Agregar por enlace…** |
+| Play a saved playlist | Open **Playlists** and select a playlist under **Guardadas en Compás**. |
+| Remove a saved playlist | Choose **Playlists → Quitar de Compás**. This only removes the local shortcut. |
+| Open Compás with the media keys when no player is active | Enable **Opciones → Abrir Compás con teclas multimedia**. This adds a helper that runs at login. |
+| Check for updates | Choose **Opciones → Buscar actualizaciones…** and review the available version before installing. |
 
-Cada versión estable usa una etiqueta `vX.Y.Z`. Sparkle compara el número entero de compilación. No hay tareas de publicación al hacer un push.
+Compás only checks for updates when you ask. If you choose to install one, the app restarts. **Actualizar Soloist** updates the optional playback engine separately.
 
-1. Para una versión nueva aumentá `CFBundleShortVersionString` y `CFBundleVersion` en `Info.plist`. Por ejemplo, después de 1.0.0 (1) podés usar 1.0.1 (2). Escribí las novedades en `releases/1.0.1.md`.
-2. Ejecutá `./release.sh prepare` para probar, compilar y verificar el ZIP en `build/releases/vX.Y.Z/`. Este paso no necesita la clave de publicación.
-3. Guardá los cambios en un commit y subilo a la rama `main` del repositorio. Cuando decidas publicar, ejecutá `./release.sh publish` con GitHub CLI autenticado. Ese comando vuelve a compilar, firma y verifica los archivos y crea la versión pública en GitHub con el ZIP y su `appcast.xml`. Para ensayar la firma sin publicar podés usar `./release.sh sign`.
+## Play music without the Spotify desktop app
 
-El catálogo apunta al ZIP de la etiqueta exacta. La app consulta el catálogo de la última versión estable. Conservá juntos los dos archivos de cada publicación. Para corregir una versión publicada, prepará otra con un número de compilación mayor.
+[Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist/tutorials/getting-started) turns your Mac into a Spotify Connect device. You’ll need Spotify Premium to create your personal Soloist key.
 
-La clave privada Ed25519 de distribución está en el Llavero del responsable de publicar, en la cuenta de Sparkle `jsred.compas`. El Llavero puede pedir permiso a `generate_appcast` o `sign_update`. Conservá una copia de seguridad privada de esa clave siguiendo la [guía de Sparkle](https://sparkle-project.org/documentation/). El proyecto incluye sólo la clave pública. Una clave nueva no permite actualizar las instalaciones que confían en la anterior.
+1. Choose **Opciones → Instalar Soloist**.
+2. Get your [Soloist API key](https://developer.spotify.com/dashboard/soloist). In the main Compás menu, choose **Conectar Soloist…** and paste the key.
+3. Open Spotify on your phone or computer and select **Compás Mac** in the device picker.
+
+Once connected, you can use the Mac’s media keys to pause, resume, or skip tracks. Compás stores your Soloist key in macOS Keychain.
+
+## Search Spotify
+
+Press <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>F</kbd> to search for tracks, artists, albums, and playlists. Use ↑ and ↓ to select a result, Return to play it, and Esc to close the search window.
+
+Search uses the [Spotify Web API](https://developer.spotify.com/personal/documentation/web-api/concepts/apps) and requires Spotify Premium. You’ll need a **Client ID** even if you already have a Soloist key.
+
+1. Create a Web API app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
+2. Add `compas-jsred://callback` to **Redirect URIs** and save your changes.
+3. In Compás, choose **Buscar en Spotify… → Conectar Spotify…**. Paste the **Client ID** and select **Autorizar**. Keep your Client Secret private.
+
+Artist results play on your active Spotify device. If you use Soloist, select **Compás Mac** in Spotify to hear them on this Mac.
+
+## Build and test
+
+Compás is a native Swift app built with AppKit. On an Apple Silicon Mac with the Xcode Command Line Tools installed, run these commands from the repository root.
+
+```sh
+./build.sh
+./test.sh
+```
+
+The first build downloads a pinned version of [Sparkle](https://sparkle-project.org/), verifies its SHA-256 checksum, and creates `build/Compás.app`.
+
+For a live playback check, run `./verify-live.sh` with **Compás Mac** active, a track with artwork playing, and at least one playlist saved in Compás.
+
+## License
+
+[MIT](LICENSE) © Julian Suarez
