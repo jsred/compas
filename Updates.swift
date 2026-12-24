@@ -7,7 +7,7 @@ protocol UpdatePresenter {
 }
 extension SPUStandardUpdaterController: UpdatePresenter {}
 
-final class AppUpdates: NSObject, SPUUpdaterDelegate {
+final class AppUpdates: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "local"
     }
@@ -17,9 +17,21 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
     private(set) var available: String?
     private(set) var checking = false
     private(set) var relaunching = false
-    // Se crea al pulsar el botón. Abrir la app o desplegar el menú no consulta GitHub.
+    private weak var button: NSStatusBarButton?
+    let supportsGentleScheduledUpdateReminders = true
+
     lazy var controller: UpdatePresenter = SPUStandardUpdaterController(
-        startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
+        startingUpdater: false, updaterDelegate: self, userDriverDelegate: self)
+
+    func start(button: NSStatusBarButton?) {
+        self.button = button
+        controller.startUpdater()
+    }
+
+    func standardUserDriverWillFinishUpdateSession() {
+        button?.title = ""
+        button?.setAccessibilityLabel("Compás")
+    }
 
     func check(from app: MenuApp) {
         guard !checking, !app.updating else { return }
@@ -44,7 +56,6 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
                     app.alert("No se pudo consultar GitHub", error.localizedDescription)
                 } else {
                     MediaLaunch.application.activate(ignoringOtherApps: true)
-                    self.controller.startUpdater()
                     self.controller.checkForUpdates(nil)
                 }
             }
@@ -53,6 +64,8 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         available = item.displayVersionString
+        button?.title = " ↑"
+        button?.setAccessibilityLabel("Compás · Actualización disponible")
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {

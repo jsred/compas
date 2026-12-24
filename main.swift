@@ -1,5 +1,6 @@
 import AppKit
 import Security
+import ServiceManagement
 
 typealias JSON = [String:Any]
 let fm = FileManager.default
@@ -358,6 +359,7 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
             else { desktopRestoreVolume = newValue }
         }
     }
+    var loginService: LoginService = SMAppService.mainApp
     let appUpdates = AppUpdates()
     var updating = false
     var hasKey = false
@@ -367,11 +369,13 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         library = PlaylistStore(file:root.appendingPathComponent("playlists.json"))
         bar = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
         bar.button?.image = icon("music.note","Compás")
+        bar.button?.imagePosition = .imageLeading
         bar.button?.setAccessibilityLabel("Compás")
         bar.menu = menu
         shortcut = SearchShortcut(keyCode: shortcutKey) { [weak self] in self?.search.show() }
         menu.delegate = self
         menu.autoenablesItems = false
+        appUpdates.start(button: bar.button)
         setupMediaLaunch()
         if MediaLaunch.defaults.bool(forKey: "restoreMediaLauncher") {
             MediaLaunch.defaults.removeObject(forKey: "restoreMediaLauncher")
@@ -534,6 +538,10 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         let parent = add("Opciones","gearshape")
         parent.isEnabled = true
         parent.submenu = options
+        let loginStatus = loginService.status
+        let login = add(loginStatus == .requiresApproval ? "Autorizar apertura al iniciar sesión…" : "Abrir al iniciar sesión",
+                        "power", "openAtLogin", to: options)
+        login.state = loginStatus == .enabled ? .on : .off
         let state = MediaLaunch.service.status
         let launcher = add(state == .requiresApproval ? "Autorizar teclas multimedia…" : "Abrir Compás con teclas multimedia",
                            "keyboard", "mediaLaunch", to: options)
@@ -681,6 +689,8 @@ extension URLSessionWebSocketTask: PlaybackSocket {}
         }
         switch action {
         case "checkUpdates": appUpdates.check(from: self)
+        case "openAtLogin":
+            toggleLoginService(loginService, errorTitle: "No se pudo cambiar la apertura al iniciar sesión")
         case "mediaLaunch": toggleMediaLaunch()
         case "search": search.show()
         case "addPlaylist": addByLink()

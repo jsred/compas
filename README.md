@@ -43,7 +43,7 @@ The app’s menus are in Spanish. The steps below use the labels you’ll see on
 
 Spotify disables shuffle and repeat in some contexts, including radio. Compás dims those buttons when Spotify reports they’re unavailable.
 
-Compás only checks for updates when you ask. If you choose to install one, the app restarts. **Actualizar Soloist** updates the optional playback engine separately.
+Compás checks for updates weekly while running. When a new version is available, Sparkle shows an alert and an arrow appears beside the menu bar icon. You can also check manually at any time. If you choose to install one, the app restarts. **Actualizar Soloist** updates the optional playback engine separately.
 
 ## Play music without the Spotify desktop app
 

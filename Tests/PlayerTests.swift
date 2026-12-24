@@ -96,6 +96,7 @@ func tool(_ file: String, _ args: [String] = []) -> Process {
     let controller = MenuApp()
     controller.isolateUI()
     controller.player.makeSocket = { _ in socket }
+    controller.appUpdates.controller = SystemSpy()
     controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     precondition(controller.hasKey)
     controller.menuNeedsUpdate(controller.menu)

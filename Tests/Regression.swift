@@ -20,13 +20,15 @@ import MediaPlayer
     precondition(options.items.contains { $0.title == "Buscar actualizaciones…" && $0.isEnabled })
     precondition(!controller.appUpdates.checking && controller.appUpdates.available == nil)
     let settings = NSDictionary(contentsOfFile: "Info.plist")!
-    for key in ["SUEnableAutomaticChecks", "SUAutomaticallyUpdate", "SUAllowsAutomaticUpdates"] {
+    precondition(settings["SUEnableAutomaticChecks"] as? Bool == true)
+    precondition(settings["SUScheduledCheckInterval"] as? Int == 604800)
+    for key in ["SUAutomaticallyUpdate", "SUAllowsAutomaticUpdates"] {
         precondition(settings[key] as? Bool == false)
     }
     for key in ["SURequireSignedFeed", "SUVerifyUpdateBeforeExtraction", "SURequireFeedBundleIdentifier"] {
         precondition(settings[key] as? Bool == true)
     }
-    print("Actualizaciones manuales y verificación de firmas OK")
+    print("Búsqueda semanal, instalación manual y verificación de firmas OK")
     player.event(["type": "auth_state", "logged_in": true, "is_active": true])
     _ = entries()
     precondition(controller.nowPlaying?.playPause.title == "Reproducir")

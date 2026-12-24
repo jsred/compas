@@ -86,7 +86,10 @@ let systemSpy = SystemSpy()
     app.click = { _ in { _ in clicks += 1 } }
     MediaLaunch.defaults.set(true, forKey: "restoreMediaLauncher")
     let start = Notification(name: NSApplication.didFinishLaunchingNotification)
+    let updater = (app.appUpdates.controller as! SPUStandardUpdaterController).updater
+    app.appUpdates.controller = systemSpy
     app.applicationDidFinishLaunching(start)
+    precondition(systemSpy.started && systemSpy.checks == 0)
     await eventually("show menu") { clicks == 1 }
     precondition(fakeLogin.status == .enabled && app.hasKey && systemSpy.activated)
     app.menuNeedsUpdate(app.menu)
@@ -112,6 +115,39 @@ let systemSpy = SystemSpy()
     fakeLogin.failing = true
     app.toggleMediaLaunch()
     fakeLogin.failing = false
+    let login = FakeLogin()
+    app.loginService = login
+    func loginItem() -> NSMenuItem {
+        app.menuNeedsUpdate(app.menu)
+        let options = app.menu.items.first { $0.title == "Opciones" }!.submenu!
+        return options.items.first { $0.representedObject as? String == "openAtLogin" }!
+    }
+    precondition(loginItem().title == "Abrir al iniciar sesión" && loginItem().state == .off)
+    app.handle(loginItem())
+    precondition(loginItem().state == .on && fakeLogin.status == .notRegistered)
+    app.handle(loginItem())
+    precondition(login.status == .notRegistered && loginItem().state == .off)
+    login.afterRegistration = .requiresApproval
+    app.handle(loginItem())
+    precondition(loginItem().title == "Autorizar apertura al iniciar sesión…" && loginItem().state == .off)
+    app.handle(loginItem())
+    precondition(FakeLogin.settingsOpened == 4)
+    login.status = .enabled
+    precondition(loginItem().state == .on)
+    let modal = app.modal
+    var alerts = 0
+    app.modal = { alert in
+        precondition(alert.messageText == "No se pudo cambiar la apertura al iniciar sesión")
+        alerts += 1
+        return { .alertFirstButtonReturn }
+    }
+    login.failing = true
+    app.handle(loginItem())
+    precondition(loginItem().state == .on)
+    login.status = .notRegistered
+    app.handle(loginItem())
+    precondition(loginItem().state == .off && alerts == 2)
+    app.modal = modal
     var presented = false
     app.search.present = { _ in { _ in presented = true } }
     var event: EventRef?
@@ -304,7 +340,7 @@ let systemSpy = SystemSpy()
     try await Task.sleep(nanoseconds: 130_000_000)
     precondition(socket.commands.count == sent && actions.count == scripts)
     player.song.active = true
-    try await updateTests(app)
+    try await updateTests(app, updater: updater)
     app.select("quit")
     precondition(systemSpy.terminated)
     app.applicationWillTerminate(start)
@@ -314,10 +350,8 @@ let systemSpy = SystemSpy()
     print("App lifecycle, desktop controls, shortcut, updates and launcher OK")
 }
 
-@MainActor func updateTests(_ app: MenuApp) async throws {
+@MainActor func updateTests(_ app: MenuApp, updater: SPUUpdater) async throws {
     let updates = app.appUpdates
-    let updater = (updates.controller as! SPUStandardUpdaterController).updater
-    updates.controller = systemSpy
     updates.session = FakeHTTP.session()
     updates.feed = nil
     app.select("checkUpdates")
@@ -347,13 +381,17 @@ let systemSpy = SystemSpy()
             "sparkle:version": "2", "sparkle:shortVersionString": "1.1",
         ]
     ])!
+    precondition(updates.supportsGentleScheduledUpdateReminders)
     updates.updater(updater, didFindValidUpdate: item)
+    precondition(app.bar.button?.title == " ↑")
     app.menuNeedsUpdate(app.menu)
     let options = app.menu.items.first { $0.title == "Opciones" }!.submenu!
     precondition(options.items.contains { $0.title == "Actualizar a Compás 1.1…" })
     app.updating = true
     app.menuNeedsUpdate(app.menu)
     app.updating = false
+    updates.standardUserDriverWillFinishUpdateSession()
+    precondition(app.bar.button?.title == "")
     updates.updaterDidNotFindUpdate(updater, error: failure)
     precondition(updates.available == nil)
     fakeLogin.status = .enabled

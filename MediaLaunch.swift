@@ -61,16 +61,20 @@ extension MenuApp {
     }
 
     func toggleMediaLaunch() {
+        toggleLoginService(MediaLaunch.service, errorTitle: "No se pudo cambiar el inicio con teclas multimedia")
+    }
+
+    func toggleLoginService(_ service: LoginService, errorTitle: String) {
         do {
-            switch MediaLaunch.service.status {
-            case .enabled: try MediaLaunch.service.unregister()
-            case .requiresApproval: type(of: MediaLaunch.service).openSystemSettingsLoginItems()
+            switch service.status {
+            case .enabled: try service.unregister()
+            case .requiresApproval: type(of: service).openSystemSettingsLoginItems()
             default:
-                try MediaLaunch.service.register()
-                if MediaLaunch.service.status == .requiresApproval { type(of: MediaLaunch.service).openSystemSettingsLoginItems() }
+                try service.register()
+                if service.status == .requiresApproval { type(of: service).openSystemSettingsLoginItems() }
             }
         } catch {
-            alert("No se pudo cambiar el inicio con teclas multimedia", error.localizedDescription)
+            alert(errorTitle, error.localizedDescription)
         }
     }
 }
